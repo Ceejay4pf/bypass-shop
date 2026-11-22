@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import OfflineBar from "./OfflineBar.jsx";
 import {
   Search, Plus, PackagePlus, ShoppingCart, Bell, Boxes, LogOut, User,
   LayoutDashboard, FileBarChart, Settings as SettingsIcon,
@@ -689,6 +690,15 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
     }
   };
 
+  /* Sales made with no signal are kept on the phone and sent from here: now, when
+     the phone says it is back online, and every 20 seconds while any are waiting. */
+  useEffect(
+    () => api.startOfflineSync((r) =>
+      showToast(`${r.sent} sale${r.sent === 1 ? "" : "s"} made offline ${r.sent === 1 ? "has" : "have"} been sent.`)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
   /* ---- handlers (all write to Supabase; realtime updates the UI) ---- */
   const handleAddItem = async (newItem) => {
     const serial = await api.nextSerial().catch(() => Date.now() % 10000);
@@ -742,10 +752,20 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
      part at a time, from the screen where somebody is looking at that part. */
   const handleAddStock = (code, amount, supplier = "") =>
     run(() => api.addStock(code, amount, user, supplier), `+${amount} stock added to ${code}`);
-  const handleSell = (sale) =>
-    run(async () => { await api.sellItem(sale, user); setTab(admin ? "notify" : "dashboard"); },
-      `Sold ${sale.qty} × ${sale.code}${sale.deduct === false ? " (from another branch — stock unchanged)" : ""} — sent to ${shopTitle}`,
-      sale.paid ? "ok" : "warn");
+  const handleSell = async (sale) => {
+    let r = null;
+    await run(async () => { r = await api.sellItem(sale, user); setTab(admin ? "notify" : "dashboard"); });
+    if (!r) return;   // run() has already shown what went wrong
+    if (r.queued) {
+      showToast(`No signal — saved on this phone. ${sale.qty} × ${sale.code} will send by itself.`, "warn");
+      return;
+    }
+    showToast(
+      `Sold ${sale.qty} × ${sale.code}${sale.deduct === false ? " (from another branch — stock unchanged)" : ""}` +
+        `${sale.collection?.fulfilment === "pending" ? " · to be collected" : ""} — sent to ${shopTitle}` +
+        `${r.short ? ". Fewer were in stock than you sold — check the count" : ""}`,
+      sale.paid && !r.short ? "ok" : "warn");
+  };
   /* Returns whether it actually went through, because Edit Parts saves the
      count and the details one after the other and must not carry on past a
      failed count. */
@@ -1252,6 +1272,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
             </div>
           </div>
         </header>
+        <OfflineBar onSyncNow={() => api.flushOfflineSales()} />
 
         {/* One screen keeps its comfortable reading width; two are given the
             whole window, because half of 3xl is a column too narrow for a table

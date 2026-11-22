@@ -26,7 +26,7 @@ export const CACHE_KEY = "bp_stock_cache";
 /* Keeping the whole list matters — a stock list truncated at some round number
    is a list that quietly says "we have none" about real parts on the shelf. This
    cap exists only to stop an absurd row count from throwing on write. */
-export const MAX_ROWS = 5000;
+export const MAX_ROWS = 30000;
 
 /* Fields worth keeping. Whitelisted rather than deleting `images`, so a column
    added to inventory later can't creep into the cache and burst it. */
@@ -47,15 +47,25 @@ export function packItems(items) {
 /* Save. `at` is passed in rather than read from the clock here so this stays a
    plain function of its inputs and can be tested. */
 export function writeCache(storage, items, at) {
-  try {
-    const payload = { at, items: packItems(items) };
-    storage?.setItem(CACHE_KEY, JSON.stringify(payload));
-    return true;
-  } catch {
-    // Out of room, or a browser refusing storage. Not worth a word to anybody:
-    // the only cost is that a dead spot shows an empty list, as it did before.
-    return false;
+  /* Whole list first. If the phone has no room for it, drop the bulkiest free-text
+     fields and try again — a list with no notes still answers "have we got one, how
+     many, what does it cost", whereas cutting the LIST short would quietly say "we
+     have none" about real parts. */
+  const attempts = [
+    (r) => r,
+    (r) => r.map(({ notes, ...rest }) => rest),
+    (r) => r.map(({ notes, location, ...rest }) => rest),
+  ];
+  const packed = packItems(items);
+  for (const slim of attempts) {
+    try {
+      storage?.setItem(CACHE_KEY, JSON.stringify({ at, items: slim(packed) }));
+      return true;
+    } catch {
+      // Out of room, or a browser refusing storage: try the slimmer form.
+    }
   }
+  return false;
 }
 
 /* Read. Returns null for anything it doesn't fully trust — no entry, unparseable,

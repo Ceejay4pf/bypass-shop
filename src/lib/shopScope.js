@@ -77,6 +77,8 @@ export const SCOPED_TABLES = [
   "purchase_invoices",
   "supplier_payments",
   "stock_adjustments",
+  /* Who corrected which sale — supabase/edit_sale.sql. */
+  "sale_edits",
 ];
 
 export const isScopedTable = (table) => SCOPED_TABLES.includes(String(table || ""));

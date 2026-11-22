@@ -460,7 +460,7 @@ function ReportView({ report, shops }) {
   }, [report]);
 
   const nameOf = (slug) => shops.find((s) => s.slug === slug)?.name || slug;
-  const short = (slug) => nameOf(slug).replace(/\b(bypass shop|auto spares?|auto ?parts|ltd|branch)\b/gi, "").trim() || slug;
+  const short = (slug) => nameOf(slug).replace(/\b(bypass shop|motormate|auto spares?|auto ?parts|ltd|branch)\b/gi, "").trim() || slug;
 
   const groups = useMemo(() => {
     const words = filter.toLowerCase().split(/\s+/).filter(Boolean);

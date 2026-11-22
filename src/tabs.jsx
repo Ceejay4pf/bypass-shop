@@ -44,7 +44,8 @@ import {
 } from "./lib/auth.js";
 import { getDeviceId, thisDeviceLabel, agoText } from "./lib/device.js";
 import { SHOP_INFO } from "./lib/shopInfo.js";
-import { currentShopSlug } from "./lib/shopScope.js";
+import { currentShopSlug, currentShopId } from "./lib/shopScope.js";
+import { pendingQty, useOfflineQueue } from "./lib/offlineQueue.js";
 /* The M-Pesa prompt at the counter. Which shops have a till of their own, what
    counts as a Kenyan mobile number, and what each answer from Safaricom means —
    pure and node-testable, and holding no key of any kind. See the note at the top
@@ -91,7 +92,7 @@ import {
 } from "./data.js";
 import {
   Field, inputCls, SectionTitle, ItemCard, StatCard, StockBadge,
-  timeAgo, fmtDateTime, BarChart, TrendChart, DonutChart, Pills, SearchBox,
+  timeAgo, fmtDateTime, CompactItemCard, BarChart, TrendChart, DonutChart, Pills, SearchBox,
   CategoryOptions,
 } from "./ui.jsx";
 
@@ -1036,6 +1037,19 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
   // The part being removed, or a list of them — the sheet asks where the
   // stock went before anything is deleted.
   const [removing, setRemoving] = useState(null);
+  /* How the section's parts are laid out, and how many are drawn. Compact puts two parts
+     across on a phone and up to four on a wide screen; the choice is remembered. Only a
+     page of parts is drawn at a time — a section of 800 parts drawn all at once is what
+     makes the screen crawl — but search looks through ALL of them, not just the page. */
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem("motormate-stock-layout") !== "full"; } catch { return true; }
+  });
+  const [find, setFind] = useState("");
+  const [shown, setShown] = useState(60);
+  const setLayout = (c) => {
+    setCompact(c);
+    try { localStorage.setItem("motormate-stock-layout", c ? "compact" : "full"); } catch { /* private mode */ }
+  };
 
   const grouped = useMemo(() => {
     const map = {};
@@ -1078,7 +1092,7 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
 
   // Leaving a section (or toggling select off) always clears the selection.
   const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
-  const openSection = (key) => { setOpenCat(key); exitSelect(); };
+  const openSection = (key) => { setOpenCat(key); exitSelect(); setFind(""); setShown(60); };
   const toggle = (code) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -1089,7 +1103,18 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
   /* ---------- Level 2: a single category's item list ---------- */
   if (openCat) {
     const cat = sections.find((c) => c.key === openCat) || {};
-    const list = grouped[openCat] || [];
+    const fullList = grouped[openCat] || [];
+    const needle = find.trim().toLowerCase();
+    const words = needle ? needle.split(/\s+/) : [];
+    const list = words.length
+      ? fullList.filter((it) => {
+          const hay = [it.code, it.name, it.brand, it.model, it.series, it.side, it.variant,
+            it.color, it.condition, it.location, it.supplier, it.yearFrom, it.yearTo]
+            .filter((v) => v != null && v !== "").join(" ").toLowerCase();
+          return words.every((w) => hay.includes(w));
+        })
+      : fullList;
+    const visible = list.slice(0, shown);
     const allSelected = list.length > 0 && list.every((it) => selected.has(it.code));
     const selCount = selected.size;
     const canBulk = onBulkDelete || onBulkAddStock;
@@ -1148,11 +1173,34 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
         <div className="flex items-center gap-2 mb-3 text-[#5A6472] text-xs">
           <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: cat.color }} />
           <span>Shelf {cat.shelf}</span>
-          <span>· {list.length} item(s)</span>
-          {lowCount(list) > 0 && (
-            <span className="text-[#DC3B2E] font-semibold">· {lowCount(list)} low</span>
+          <span>· {fullList.length} item(s)</span>
+          {lowCount(fullList) > 0 && (
+            <span className="text-[#DC3B2E] font-semibold">· {lowCount(fullList)} low</span>
           )}
         </div>
+
+        {/* Search inside this section, and the layout switch. */}
+        <div className="flex items-center gap-2 mb-3">
+          <div className="flex-1 min-w-0">
+            <SearchBox
+              value={find}
+              onChange={(v) => { setFind(v); setShown(60); }}
+              placeholder={`Search ${cat.label || "this section"} — code, car, side…`}
+            />
+          </div>
+          <button
+            onClick={() => setLayout(!compact)}
+            className="shrink-0 text-xs font-semibold text-[#2563EB] border border-[#DEE3E9] rounded-md px-3 py-2.5 hover:border-[#2563EB]"
+            title="Switch between the compact grid and the full cards"
+          >
+            {compact ? "Full cards" : "Compact"}
+          </button>
+        </div>
+        {needle && (
+          <div className="mb-2 text-xs text-[#5A6472]">
+            {list.length} of {fullList.length} match
+          </div>
+        )}
 
         {/* A section with no name behind it. The parts are fine — it's the
             section list that's missing an entry, and saying so beats leaving
@@ -1177,11 +1225,44 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
           </button>
         )}
 
-        <div className={`space-y-2 ${selCount ? "pb-20" : ""}`}>
+        <div className={`${compact ? "grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2" : "space-y-2"} ${selCount ? "pb-20" : ""}`}>
           {list.length === 0 && (
-            <div className="text-[#5A6472] text-sm italic pl-1">No items yet in this section.</div>
+            <div className={`text-[#5A6472] text-sm italic pl-1 ${compact ? "col-span-full" : ""}`}>
+              {needle ? "No part in this section matches that." : "No items yet in this section."}
+            </div>
           )}
-          {list.map((it, idx) => {
+          {visible.map((it, idx) => {
+            if (compact) {
+              const card = <CompactItemCard item={it} categories={categories} number={idx + 1} />;
+              if (selectMode) {
+                const on = selected.has(it.code);
+                return (
+                  <button
+                    key={it.code}
+                    onClick={() => toggle(it.code)}
+                    className={`text-left rounded-md transition-colors pointer-events-auto ${on ? "ring-2 ring-[#2563EB] bg-[#2563EB0A]" : ""}`}
+                  >
+                    <span className="pointer-events-none block h-full">{card}</span>
+                  </button>
+                );
+              }
+              return (
+                <div key={it.code} className="relative group">
+                  <button onClick={() => onOpenLedger?.(it.code)} className="w-full h-full text-left" title="View movement history">
+                    {card}
+                  </button>
+                  {canEdit && onDelete && (
+                    <button
+                      onClick={() => setRemoving({ item: it, codes: [it.code] })}
+                      className="absolute bottom-1 left-2 p-1 rounded bg-[#EEF2F6] text-[#5A6472] hover:text-[#DC3B2E] opacity-0 group-hover:opacity-100 transition-opacity"
+                      title="Remove item — record where it went"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            }
             const on = selected.has(it.code);
             // 1…N counting number within this category, for stock-taking.
             const num = (
@@ -1224,6 +1305,15 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
             );
           })}
         </div>
+
+        {list.length > visible.length && (
+          <button
+            onClick={() => setShown((n) => n + 60)}
+            className="mt-3 w-full text-sm font-semibold text-[#2563EB] border border-[#DEE3E9] rounded-md py-2.5 hover:border-[#2563EB]"
+          >
+            Show more ({list.length - visible.length} more)
+          </button>
+        )}
 
         {/* Floating bulk-action bar (appears when items are selected) */}
         {selectMode && selCount > 0 && (
@@ -5159,6 +5249,145 @@ function windowLabel(id, now) {
   return new Date(now).toLocaleDateString("en-KE", { month: "long", year: "numeric" });
 }
 
+/* ======================= CORRECT A SALE (admin) =======================
+   Opens under the sale it is about. Fixes the sale in place, and the database keeps a
+   record of who changed what, from what to what. The admin check is made by the
+   database as well — this button only being hidden from staff is not the protection. */
+const EDIT_LABELS = { name: "Name", qty: "Quantity", total: "Total", buyer: "Customer",
+  phone: "Phone", paid: "Paid", method: "Method", ts: "Date" };
+const showEditValue = (k, v) =>
+  k === "ts" ? fmtDateTime(new Date(v).getTime())
+  : k === "paid" ? (v ? "Paid" : "Not paid")
+  : k === "total" ? `KES ${Number(v || 0).toLocaleString()}`
+  : (v === "" || v == null ? "—" : String(v));
+
+function SaleEditHistory({ saleId }) {
+  const [rows, setRows] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    api.fetchSaleEdits(saleId).then(setRows).catch((e) => setErr(e.message || "Couldn't load."));
+  }, [saleId]);
+  if (err) return <div className="text-[11px] text-[#DC3B2E] mt-1">{err}</div>;
+  if (!rows) return <div className="text-[11px] text-[#5A6472] mt-1">Loading…</div>;
+  if (!rows.length) return <div className="text-[11px] text-[#5A6472] mt-1">No changes on record.</div>;
+  return (
+    <div className="mt-1 space-y-1.5">
+      {rows.map((r, i) => (
+        <div key={i} className="text-[11px] text-[#5A6472] bg-[#EEF2F6] rounded px-2 py-1.5">
+          <div className="font-semibold text-[#1B2430]">
+            {r.edited_by || "Admin"} · {fmtDateTime(new Date(r.edited_at).getTime())}
+          </div>
+          {Object.entries(r.changes || {}).map(([k, v]) => (
+            <div key={k}>
+              {EDIT_LABELS[k] || k}: {showEditValue(k, v.from)} → <b>{showEditValue(k, v.to)}</b>
+            </div>
+          ))}
+          {r.reason ? <div className="italic">Reason: {r.reason}</div> : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SaleEditor({ sale, user, onClose, onSaved }) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const d0 = new Date(sale.ts);
+  const [name, setName] = useState(sale.name);
+  const [qty, setQty] = useState(String(sale.qty));
+  const [total, setTotal] = useState(String(sale.total));
+  const [buyer, setBuyer] = useState(sale.buyer);
+  const [phone, setPhone] = useState(sale.phone);
+  const [paid, setPaid] = useState(sale.paid !== false);
+  const [method, setMethod] = useState(sale.method || "Cash");
+  const [date, setDate] = useState(`${d0.getFullYear()}-${pad(d0.getMonth() + 1)}-${pad(d0.getDate())}`);
+  const [time, setTime] = useState(`${pad(d0.getHours())}:${pad(d0.getMinutes())}`);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const today = new Date();
+  const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+
+  const submit = async () => {
+    // Only what actually changed is sent, so the record shows exactly that.
+    const patch = {};
+    if (name.trim() !== sale.name) patch.name = name.trim();
+    if (Number(qty) !== sale.qty) patch.qty = Math.max(1, Math.floor(Number(qty) || 1));
+    if (Number(total) !== Number(sale.total)) patch.total = Math.max(0, Number(total) || 0);
+    if (buyer !== sale.buyer) patch.buyer = buyer;
+    if (phone !== sale.phone) patch.phone = phone;
+    if (paid !== (sale.paid !== false)) patch.paid = paid;
+    if (method !== (sale.method || "Cash")) patch.method = method;
+    const when = new Date(`${date}T${time || "12:00"}`);
+    if (!isNaN(when) && Math.abs(when.getTime() - sale.ts) > 59 * 1000) patch.ts = when.toISOString();
+    if (!Object.keys(patch).length) { setErr("Nothing has been changed."); return; }
+    setErr(""); setBusy(true);
+    try {
+      await api.editSale(sale.id, patch, user || "", reason);
+      onSaved();
+    } catch (e) {
+      setErr(e.message || "Couldn't save the correction.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 border border-[#2563EB66] bg-[#2563EB08] rounded-md p-3 space-y-2.5">
+      <div className="text-xs font-bold uppercase tracking-wide text-[#2563EB]">Correct this sale</div>
+      <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} /></Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Quantity"><input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} className={inputCls} inputMode="numeric" /></Field>
+        <Field label="Total (KES)"><input type="number" min="0" value={total} onChange={(e) => setTotal(e.target.value)} className={inputCls} inputMode="decimal" /></Field>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Date"><input type="date" value={date} max={todayStr} onChange={(e) => setDate(e.target.value)} className={inputCls} /></Field>
+        <Field label="Time"><input type="time" value={time} onChange={(e) => setTime(e.target.value)} className={inputCls} /></Field>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Customer"><input value={buyer} onChange={(e) => setBuyer(e.target.value)} className={inputCls} /></Field>
+        <Field label="Phone"><input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} inputMode="tel" /></Field>
+      </div>
+      <div className="flex gap-2">
+        {[{ v: true, l: "Paid" }, { v: false, l: "Not paid" }].map((o) => (
+          <button key={o.l} onClick={() => setPaid(o.v)}
+            className={`flex-1 rounded-md py-2 font-semibold text-sm border ${paid === o.v ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+            {o.l}
+          </button>
+        ))}
+      </div>
+      {paid && (
+        <div className="flex gap-2">
+          {["Cash", "M-PESA", "Bank"].map((m) => (
+            <button key={m} onClick={() => setMethod(m)}
+              className={`flex-1 rounded-md py-2 font-semibold text-sm border ${method === m ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+              {m}
+            </button>
+          ))}
+        </div>
+      )}
+      <Field label="Why is it being corrected? (optional)">
+        <input value={reason} onChange={(e) => setReason(e.target.value)} className={inputCls} placeholder="e.g. price typed wrong" />
+      </Field>
+      <div className="text-[11px] text-[#5A6472]">
+        Stock is not changed by this. If the quantity was wrong, correct the count in Edit Parts.
+      </div>
+      {err && (
+        <div className="text-[12px] text-[#DC3B2E] flex items-start gap-1.5">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {err}
+        </div>
+      )}
+      <div className="flex gap-2">
+        <button onClick={onClose} className="flex-1 border border-[#DEE3E9] rounded-md py-2.5 text-sm font-semibold text-[#5A6472]">Cancel</button>
+        <button onClick={submit} disabled={busy}
+          className="flex-1 bg-[#2563EB] text-[#F3F5F8] rounded-md py-2.5 text-sm font-bold uppercase tracking-wide disabled:opacity-50 flex items-center justify-center gap-2">
+          {busy ? <><Loader2 size={14} className="animate-spin" /> Saving…</> : "Save correction"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function SalesHistory({ user = "", admin = false, onChanged }) {
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(null);   // how many there are altogether
@@ -5168,6 +5397,10 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
   const [query, setQuery] = useState("");
   const [busyId, setBusyId] = useState(null);
   const [rowErr, setRowErr] = useState({});   // id -> message
+  const [editingId, setEditingId] = useState(null);   // the sale being corrected (admin)
+  const [changesId, setChangesId] = useState(null);   // the sale whose change record is open
+  const [collecting, setCollecting] = useState(null);   // { id, mark } — the sale whose collection box is open
+  const [onlyPending, setOnlyPending] = useState(false);   // show only goods still to be collected
   /* One clock reading per load, shared by the window maths and the labels, so
      the chips, the list and the printed heading all mean the same "today". */
   const [now, setNow] = useState(() => Date.now());
@@ -5202,12 +5435,16 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rows.filter((s) => {
-      if (s.ts < from) return false;
+      /* "To be collected" ignores the date window: goods sold three weeks ago and
+         still not collected are exactly the ones somebody needs to find. */
+      if (onlyPending) { if (s.fulfilment !== "pending" || s.returnedAt) return false; }
+      else if (s.ts < from) return false;
       if (!q) return true;
       return [s.code, s.name, s.buyer, s.phone, s.by, s.method]
         .some((v) => String(v || "").toLowerCase().includes(q));
     });
-  }, [rows, from, query]);
+  }, [rows, from, query, onlyPending]);
+  const pendingCount = rows.filter((s) => s.fulfilment === "pending" && !s.returnedAt).length;
 
   /* Returns excluded from the money and the count, included in the list. The
      same rule as everywhere else: the sale happened, it just stopped counting.
@@ -5228,7 +5465,7 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
     setBusyId(s.id);
     setRowErr((m) => ({ ...m, [s.id]: "" }));
     try {
-      await api.undoSale(s.id, user || "", "", true);
+      await api.undoSale(s.id, user || "", "", s.code !== "MANUAL");
       /* Stamped locally as well as reloaded, so the row changes under the finger
          that tapped it instead of a second later when the fetch lands. */
       setRows((list) => list.map((r) =>
@@ -5266,6 +5503,16 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
             {w.label}
           </button>
         ))}
+        {(pendingCount > 0 || onlyPending) && (
+          <button
+            onClick={() => setOnlyPending((v) => !v)}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap border ${
+              onlyPending ? "bg-[#B45309] text-white border-[#B45309]" : "border-[#F59E0B] text-[#92400E]"
+            }`}
+          >
+            To be collected ({pendingCount})
+          </button>
+        )}
         <button
           onClick={printReport}
           disabled={shown.length === 0}
@@ -5338,6 +5585,63 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
               </div>
             </div>
 
+            {/* Collection: a sale still waiting to be taken says so loudly; one that
+                has been collected only mentions it when somebody wrote down who. */}
+            {!s.returnedAt && s.fulfilment === "pending" && (
+              <div className="mt-2 text-[11px] bg-[#FEF3C7] border border-[#F59E0B66] text-[#92400E] rounded px-2 py-1.5">
+                <b className="uppercase tracking-wide">To be collected</b>
+                {s.collectOn ? ` · on ${dayText(s.collectOn)}` : ""}
+                {s.collectorName ? ` · ${s.collectorName}` : ""}
+                {s.collectorPhone ? ` · ${s.collectorPhone}` : ""}
+                {s.collectorIdNo ? ` · ID ${s.collectorIdNo}` : ""}
+              </div>
+            )}
+            {!s.returnedAt && s.fulfilment === "collected" &&
+              (s.collectorName || s.collectorPhone || s.collectorIdNo) && (
+              <div className="mt-2 text-[11px] text-[#5A6472]">
+                <span className="font-semibold text-[#0F6B4D]">Collected</span>
+                {s.collectedAt ? ` ${fmtDateTime(s.collectedAt)}` : ""}
+                {s.collectorName ? ` by ${s.collectorName}` : ""}
+                {s.collectorPhone ? ` · ${s.collectorPhone}` : ""}
+                {s.collectorIdNo ? ` · ID ${s.collectorIdNo}` : ""}
+                {s.handedOverBy ? ` · handed over by ${s.handedOverBy}` : ""}
+              </div>
+            )}
+            {!s.returnedAt && collecting?.id !== s.id && (
+              s.fulfilment === "pending" ? (
+                <div className="mt-2 flex gap-2">
+                  <button
+                    onClick={() => setCollecting({ id: s.id, mark: true })}
+                    className="flex-1 flex items-center justify-center gap-1.5 bg-[#B45309] text-white rounded-md py-2 text-[11px] font-bold uppercase tracking-wide"
+                  >
+                    <CheckCircle2 size={13} /> Mark as collected
+                  </button>
+                  <button
+                    onClick={() => setCollecting({ id: s.id, mark: false })}
+                    className="px-3 border border-[#DEE3E9] rounded-md py-2 text-[11px] font-bold uppercase tracking-wide text-[#5A6472]"
+                  >
+                    Details
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setCollecting({ id: s.id, mark: false })}
+                  className="mt-1.5 text-[11px] font-semibold text-[#2563EB] hover:underline"
+                >
+                  Collection details
+                </button>
+              )
+            )}
+            {collecting?.id === s.id && (
+              <CollectionEditor
+                sale={s}
+                user={user}
+                markCollected={collecting.mark}
+                onClose={() => setCollecting(null)}
+                onSaved={() => { setCollecting(null); onChanged?.(); load(); }}
+              />
+            )}
+
             {s.returnedAt && (
               <div className="mt-2 text-[11px] font-semibold text-[#7C5CD6] bg-[#7C5CD611] border border-[#7C5CD644] rounded px-2 py-1">
                 Returned {fmtDateTime(s.returnedAt)}
@@ -5349,6 +5653,40 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
               <div className="mt-2 text-[11px] text-[#DC3B2E] flex items-start gap-1.5">
                 <AlertTriangle size={12} className="mt-0.5 shrink-0" /> {rowErr[s.id]}
               </div>
+            )}
+
+            {/* Corrected sales say so, and who by. */}
+            {s.editedAt && (
+              <div className="mt-2 text-[11px] text-[#5A6472]">
+                <span className="font-semibold text-[#B45309]">Edited</span>
+                {s.editedBy ? ` by ${s.editedBy}` : ""} · {fmtDateTime(s.editedAt)}
+                {admin && (
+                  <button
+                    onClick={() => setChangesId(changesId === s.id ? null : s.id)}
+                    className="ml-2 text-[#2563EB] font-semibold hover:underline"
+                  >
+                    {changesId === s.id ? "Hide changes" : "See what changed"}
+                  </button>
+                )}
+                {admin && changesId === s.id && <SaleEditHistory saleId={s.id} />}
+              </div>
+            )}
+
+            {admin && !s.returnedAt && editingId !== s.id && (
+              <button
+                onClick={() => setEditingId(s.id)}
+                className="mt-2 w-full flex items-center justify-center gap-1.5 border border-[#DEE3E9] rounded-md py-2 text-[11px] font-bold uppercase tracking-wide text-[#5A6472] hover:border-[#2563EB] hover:text-[#2563EB]"
+              >
+                <Pencil size={13} /> Edit sale
+              </button>
+            )}
+            {admin && editingId === s.id && (
+              <SaleEditor
+                sale={s}
+                user={user}
+                onClose={() => setEditingId(null)}
+                onSaved={() => { setEditingId(null); onChanged?.(); load(); }}
+              />
             )}
 
             {mayUndo(s) && (
@@ -5366,6 +5704,394 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
         ))}
       </div>
     </>
+  );
+}
+
+/* ======================= ADD A SALE BY HAND =======================
+   Two things the normal "Record a sale" screen cannot do:
+     1. sell a part that is not on the list (typed name, typed price);
+     2. record a sale that happened on another day — last week, three months ago.
+   The date chosen is the date the sale carries, so Reports, the cash book and the
+   All Sales list show it on that day. Stock is left alone unless asked, because an
+   old sale's stock was normally dealt with at the time. */
+/* ======================= COLLECTION: "to be collected" =======================
+   A sale is either HANDED OVER (the default, and every old sale) or TO BE COLLECTED.
+   Who is collecting, their number, their ID and the day are all OPTIONAL — they are
+   never asked for unless somebody opens the box, and they are not printed on
+   receipts. See supabase/sale_collection_offline.sql. */
+const EMPTY_COLLECTION = { status: "collected", open: false, name: "", phone: "", idNo: "", on: "" };
+
+const todayYmd = () => {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+};
+const dayText = (ymd) => {
+  const d = new Date(`${ymd}T12:00`);
+  return isNaN(d) ? String(ymd) : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+};
+
+/* What goes to the database. null = "an ordinary handed-over sale, nothing to say". */
+function collectionPayload(c) {
+  if (!c) return null;
+  const name = c.name.trim(), phone = c.phone.trim(), idNo = c.idNo.trim();
+  const has = name || phone || idNo || c.on;
+  if (c.status === "collected" && !has) return null;
+  return {
+    fulfilment: c.status,
+    collector_name: name, collector_phone: phone, collector_id_no: idNo,
+    collect_on: c.status === "pending" ? (c.on || "") : "",
+  };
+}
+
+function SaleCollectionFields({ value, onChange }) {
+  const set = (patch) => onChange({ ...value, ...patch });
+  const pending = value.status === "pending";
+  const pill = (on) =>
+    `flex-1 rounded-md py-2.5 font-semibold text-sm border ${on ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`;
+  return (
+    <div className="mb-3 space-y-2">
+      <div className="text-xs font-semibold uppercase tracking-wide text-[#5A6472]">The goods</div>
+      <div className="flex gap-2">
+        <button type="button" onClick={() => set({ status: "collected" })} className={pill(!pending)}>Handed over</button>
+        <button type="button" onClick={() => set({ status: "pending" })} className={pill(pending)}>To be collected</button>
+      </div>
+      {pending && (
+        <div className="text-[11px] text-[#92400E]">
+          Sold, but the customer has not taken it yet. It stays on the “To be collected” list until you mark it collected.
+        </div>
+      )}
+      {!value.open ? (
+        <button type="button" onClick={() => set({ open: true })} className="text-[12px] font-semibold text-[#2563EB]">
+          + Add collector details (optional)
+        </button>
+      ) : (
+        <div className="space-y-2 border border-[#DEE3E9] rounded-md p-3">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={pending ? "Who will collect" : "Who collected"}>
+              <input value={value.name} onChange={(e) => set({ name: e.target.value })} className={inputCls} />
+            </Field>
+            <Field label="Their phone">
+              <input value={value.phone} onChange={(e) => set({ phone: e.target.value })} className={inputCls} inputMode="tel" />
+            </Field>
+          </div>
+          <div className={pending ? "grid grid-cols-2 gap-3" : ""}>
+            <Field label="ID number">
+              <input value={value.idNo} onChange={(e) => set({ idNo: e.target.value })} className={inputCls} />
+            </Field>
+            {pending && (
+              <Field label="Will collect on">
+                <input type="date" value={value.on} onChange={(e) => set({ on: e.target.value })} className={inputCls} />
+              </Field>
+            )}
+          </div>
+          <button type="button" onClick={() => set({ open: false, name: "", phone: "", idNo: "", on: "" })}
+            className="text-[12px] text-[#5A6472] underline">
+            Remove these details
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Open on a sale already saved: mark it collected, or fill in / correct who. Any
+   staff member may do this — it moves no money and no stock. */
+function CollectionEditor({ sale, user, onClose, onSaved, markCollected = false }) {
+  const [status, setStatus] = useState(markCollected ? "collected" : sale.fulfilment);
+  const [name, setName] = useState(sale.collectorName || "");
+  const [phone, setPhone] = useState(sale.collectorPhone || "");
+  const [idNo, setIdNo] = useState(sale.collectorIdNo || "");
+  const [on, setOn] = useState(sale.collectOn || "");
+  const [date, setDate] = useState(() => {
+    if (sale.collectedAt) {
+      const d = new Date(sale.collectedAt);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+    return todayYmd();
+  });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const pending = status === "pending";
+
+  const submit = async () => {
+    setErr(""); setBusy(true);
+    try {
+      const patch = {
+        fulfilment: status,
+        collector_name: name.trim(), collector_phone: phone.trim(), collector_id_no: idNo.trim(),
+        collect_on: pending ? on : (on || ""),
+      };
+      if (!pending) {
+        patch.collected_at = date === todayYmd() ? new Date().toISOString() : new Date(`${date}T12:00`).toISOString();
+      }
+      await api.setSaleCollection(sale.id, patch, user || "");
+      onSaved();
+    } catch (e) {
+      setErr(/nothing was changed/i.test(e.message || "") ? "Nothing has been changed." : (e.message || "Couldn't save that."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pill = (v) =>
+    `flex-1 rounded-md py-2 font-semibold text-sm border ${status === v ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`;
+
+  return (
+    <div className="mt-2 border border-[#2563EB66] bg-[#2563EB08] rounded-md p-3 space-y-2.5">
+      <div className="text-xs font-bold uppercase tracking-wide text-[#2563EB]">Collection</div>
+      <div className="flex gap-2">
+        <button onClick={() => setStatus("collected")} className={pill("collected")}>Collected</button>
+        <button onClick={() => setStatus("pending")} className={pill("pending")}>Not collected yet</button>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label={pending ? "Who will collect" : "Who collected"}>
+          <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+        </Field>
+        <Field label="Their phone">
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} inputMode="tel" />
+        </Field>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="ID number">
+          <input value={idNo} onChange={(e) => setIdNo(e.target.value)} className={inputCls} />
+        </Field>
+        {pending ? (
+          <Field label="Will collect on">
+            <input type="date" value={on} onChange={(e) => setOn(e.target.value)} className={inputCls} />
+          </Field>
+        ) : (
+          <Field label="Collected on">
+            <input type="date" value={date} max={todayYmd()} onChange={(e) => setDate(e.target.value)} className={inputCls} />
+          </Field>
+        )}
+      </div>
+      <div className="text-[11px] text-[#5A6472]">
+        Every field is optional. This does not change the money or the stock.
+      </div>
+      {err && (
+        <div className="text-[12px] text-[#DC3B2E] flex items-start gap-1.5">
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" /> {err}
+        </div>
+      )}
+      <div className="flex gap-2">
+        <button onClick={onClose} className="flex-1 border border-[#DEE3E9] rounded-md py-2.5 text-sm font-semibold text-[#5A6472]">Cancel</button>
+        <button onClick={submit} disabled={busy}
+          className="flex-1 bg-[#2563EB] text-[#F3F5F8] rounded-md py-2.5 text-sm font-bold uppercase tracking-wide disabled:opacity-50 flex items-center justify-center gap-2">
+          {busy ? <><Loader2 size={14} className="animate-spin" /> Saving…</> : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ManualSaleForm({ items, categories, user, onDone }) {
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const nowTime = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+
+  const [query, setQuery] = useState("");
+  const [part, setPart] = useState(null);          // a stock part, or null for a typed one
+  const [name, setName] = useState("");
+  const [qty, setQty] = useState("1");
+  const [price, setPrice] = useState("");
+  const [buyer, setBuyer] = useState("");
+  const [phone, setPhone] = useState("");
+  const [paid, setPaid] = useState(true);
+  const [method, setMethod] = useState("Cash");
+  const [date, setDate] = useState(todayStr());
+  const [time, setTime] = useState(nowTime());
+  const [deduct, setDeduct] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [done, setDone] = useState(null);
+
+  const [col, setCol] = useState(EMPTY_COLLECTION);
+  const isToday = date === todayStr();
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || part) return [];
+    return items.filter((i) => matchesQuery(i, categories.find((c) => c.key === i.cat), q)).slice(0, 6);
+  }, [items, categories, query, part]);
+
+  const choose = (it) => {
+    setPart(it); setName(it.name || `${it.brand} ${it.model}`); setPrice(String(it.price ?? ""));
+    setQuery(it.code);
+  };
+  const clearPart = () => { setPart(null); setName(""); setPrice(""); setQuery(""); };
+  const useTyped = () => { setPart(null); setName(query.trim()); };
+
+  // Stock is only touched for a part on the list, and by default only for a sale made today.
+  useEffect(() => { setDeduct(isToday); }, [isToday, part]);
+
+  const n = Math.max(1, Math.floor(Number(qty) || 1));
+  const total = n * (Number(price) || 0);
+  const future = date > todayStr();
+  const ready = name.trim() && price !== "" && Number(price) >= 0 && date && !future && !busy;
+
+  const submit = async () => {
+    setErr(""); setBusy(true);
+    try {
+      const when = new Date(`${date}T${time || "12:00"}`);
+      const r = await api.recordManualSale({
+        when, code: part?.code || "", name, qty: n, unitPrice: Number(price),
+        buyer, phone, paid, method, deduct: Boolean(part) && deduct,
+        collection: collectionPayload(col),
+      }, user);
+      setDone({ name: name.trim(), n, total: r.total, date, queued: Boolean(r.queued), pending: col.status === "pending" });
+      setPart(null); setName(""); setQty("1"); setPrice(""); setBuyer(""); setPhone(""); setQuery("");
+      setCol(EMPTY_COLLECTION);
+      onDone?.();
+    } catch (e) {
+      setErr(e.message || "Couldn't save that sale.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="text-xs text-[#5A6472] bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3 leading-relaxed">
+        Use this for a part that is not on the list, or for a sale you forgot to record.
+        Pick the real date and it will show on that date in All Sales and in the reports.
+      </div>
+
+      {done && (
+        <div className="bg-[#E7F6F0] border border-[#15926A] text-[#0F6B4D] rounded-md p-3 text-sm flex items-start gap-2">
+          <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
+          <span>
+            {done.queued ? "Saved on this phone (no signal) — it will send by itself: " : "Saved: "}
+            {done.n} × {done.name} — KES {done.total.toLocaleString()} on {done.date}
+            {done.pending ? " · to be collected" : ""}.
+          </span>
+        </div>
+      )}
+
+      <Field label="Part sold" hint="Search the list, or just type any part name">
+        <div className="relative">
+          <input
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); if (part) { setPart(null); } setName(e.target.value); setDone(null); }}
+            placeholder="Code, name, or vehicle…"
+            className={inputCls}
+          />
+          {part && (
+            <button onClick={clearPart} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#5A6472]" aria-label="Clear part">
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </Field>
+
+      {!part && query.trim() && (
+        <div className="space-y-1.5">
+          {matches.map((it) => (
+            <button key={it.code} onClick={() => choose(it)}
+              className="w-full text-left bg-white border border-[#DEE3E9] rounded-md px-3 py-2 hover:border-[#2563EB]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-[#2563EB]">{it.code}</span>
+                <span className="text-[11px] text-[#5A6472]">{it.qty} in stock · KES {Number(it.price).toLocaleString()}</span>
+              </div>
+              <div className="text-sm font-medium text-[#1B2430] truncate">{it.name || `${it.brand} ${it.model}`}</div>
+            </button>
+          ))}
+          <button onClick={useTyped}
+            className="w-full text-left border border-dashed border-[#2563EB] text-[#2563EB] rounded-md px-3 py-2 text-sm font-semibold">
+            + Sell “{query.trim()}” as a part not on the list
+          </button>
+        </div>
+      )}
+
+      {(part || name.trim()) && (
+        <>
+          <Field label="Name on the sale">
+            <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+          </Field>
+          {!part && (
+            <div className="text-[11px] text-[#B45309] -mt-1">
+              Not on the list — recorded as a sale only; nothing is added to or taken from stock.
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="How many">
+              <input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} className={inputCls} inputMode="numeric" />
+            </Field>
+            <Field label="Price each (KES)">
+              <input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} className={inputCls} inputMode="decimal" />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Date sold">
+              <input type="date" value={date} max={todayStr()} onChange={(e) => setDate(e.target.value)} className={inputCls} />
+            </Field>
+            <Field label="Time">
+              <input type="time" value={time} onChange={(e) => setTime(e.target.value)} className={inputCls} />
+            </Field>
+          </div>
+          {!isToday && (
+            <div className="text-[11px] text-[#5A6472] -mt-1">
+              This will appear in the reports on {date}, not today.
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Customer (optional)">
+              <input value={buyer} onChange={(e) => setBuyer(e.target.value)} className={inputCls} />
+            </Field>
+            <Field label="Phone (optional)">
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} inputMode="tel" />
+            </Field>
+          </div>
+
+          <div className="flex gap-2">
+            {[{ v: true, l: "Paid" }, { v: false, l: "Not paid" }].map((o) => (
+              <button key={o.l} onClick={() => setPaid(o.v)}
+                className={`flex-1 rounded-md py-2.5 font-semibold text-sm border ${paid === o.v ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+                {o.l}
+              </button>
+            ))}
+          </div>
+          {paid && (
+            <div className="flex gap-2">
+              {["Cash", "M-PESA", "Bank"].map((m) => (
+                <button key={m} onClick={() => setMethod(m)}
+                  className={`flex-1 rounded-md py-2.5 font-semibold text-sm border ${method === m ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {part && (
+            <label className="flex items-start gap-2 text-sm text-[#1B2430]">
+              <input type="checkbox" checked={deduct} onChange={(e) => setDeduct(e.target.checked)} className="mt-1" />
+              <span>
+                Also take {n} off the stock count ({part.qty} in stock now)
+                {!isToday && <span className="block text-[11px] text-[#5A6472]">Usually leave this off for an old sale — the stock was already dealt with then.</span>}
+              </span>
+            </label>
+          )}
+
+          <SaleCollectionFields value={col} onChange={setCol} />
+
+          <div className="text-sm text-[#5A6472]">
+            Total: <span className="text-[#2563EB] font-bold">KES {total.toLocaleString()}</span> ({n} × {(Number(price) || 0).toLocaleString()})
+          </div>
+
+          {err && (
+            <div className="bg-[#FBEAE8] border border-[#DC3B2E] text-[#DC3B2E] rounded-md p-3 text-sm flex items-start gap-2">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" /> {err}
+            </div>
+          )}
+
+          <button onClick={submit} disabled={!ready}
+            className="w-full bg-[#2563EB] text-[#F3F5F8] font-bold uppercase tracking-wide rounded-md py-3 flex items-center justify-center gap-2 disabled:opacity-50">
+            {busy ? <><Loader2 size={16} className="animate-spin" /> Saving…</> : <><ShoppingCart size={18} /> Save sale</>}
+          </button>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -5414,6 +6140,8 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
   const [method, setMethod] = useState("Cash");
   const [deduct, setDeduct] = useState(true);        // true = sold from THIS branch (reduce stock)
   const [sourceBranch, setSourceBranch] = useState("");// where it came from when not deducting
+  const [col, setCol] = useState(EMPTY_COLLECTION);   // optional: to be collected, and by whom
+  const [soldOn, setSoldOn] = useState("");           // blank = today; otherwise the day it really happened
   /* ---- THE M-PESA PROMPT ----
      Only this shop has a till on the system, so only this shop gets the button —
      see the note in src/lib/mpesa.js about what pushing Jaspare's prompt from
@@ -5439,7 +6167,13 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
 
   // When deducting from this branch we cap at our stock; when the goods come
   // from another branch there is no local cap.
-  const cap = deduct ? (selected ? selected.qty : 0) : Infinity;
+  /* Pieces already sold on THIS phone with no signal and not yet sent. The list on
+     screen cannot know about them, so without taking them off a second customer
+     could be sold the same one-off part. */
+  useOfflineQueue(React);
+  const queuedHere = selected ? pendingQty(currentShopId(), selected.code) : 0;
+  const avail = selected ? Math.max(0, selected.qty - queuedHere) : 0;
+  const cap = deduct ? avail : Infinity;
   const n = selected ? Math.max(1, Math.min(Number(qty) || 1, cap)) : 0;
   const listPrice = selected ? Number(selected.price) || 0 : 0;
   /* A typed 0 is honoured — a part genuinely given away free is a real thing
@@ -5452,10 +6186,10 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
   /* Nothing to deduct and nothing said about where it came from: the sale would
      record against stock that isn't there. Correcting the count or marking it as
      another branch's goods both clear it. */
-  const blocked = Boolean(selected && deduct && selected.qty === 0);
+  const blocked = Boolean(selected && deduct && avail === 0);
   const reset = () => {
     setSelected(null); setQty("1"); setUnitPrice(""); setBuyer(""); setPhone(""); setQuery("");
-    setDeduct(true); setSourceBranch(""); setMethod("Cash");
+    setDeduct(true); setSourceBranch(""); setMethod("Cash"); setCol(EMPTY_COLLECTION); setSoldOn("");
     /* The prompt goes with the sale it was for. A paid prompt left on screen for
        the NEXT customer is the one way this feature could hand out a part for
        nothing, so it is cleared here and nowhere else is allowed to keep it. */
@@ -5543,7 +6277,7 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
   return (
     <div className="bp-fade-up">
       <SectionTitle
-        eyebrow={mode === "history" ? "Every sale on record" : "Record a sale"}
+        eyebrow={mode === "history" ? "Every sale on record" : mode === "manual" ? "Part not on the list, or an earlier date" : "Record a sale"}
         title="Sales"
       />
 
@@ -5553,6 +6287,7 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
         <div className="flex gap-2 mb-4">
           {[
             { id: "sell", label: "Record a sale", icon: ShoppingCart },
+            { id: "manual", label: "Add sale", icon: Plus },
             { id: "history", label: "All sales", icon: Clock },
           ].map((m) => (
             <button
@@ -5572,6 +6307,8 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
 
       {mode === "history" && !selected ? (
         <SalesHistory user={user} admin={admin} onChanged={onChanged} />
+      ) : mode === "manual" && !selected ? (
+        <ManualSaleForm items={items} categories={categories} user={user} onDone={onChanged} />
       ) : !selected ? (
         <>
           <Field label="Find the part sold">
@@ -5635,6 +6372,11 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
               from this screen: sending the person to Add New Stock to fix it and
               back again to sell is two screens too many while a customer waits,
               and what happened instead was that the sale never got typed in. */}
+          {selected.qty > 0 && avail === 0 && deduct && (
+            <div className="mb-4 rounded-md border border-[#D4A72C] bg-[#D4A72C14] p-3 text-[13px] text-[#B45309]">
+              All {selected.qty} of these are already sold on this phone and waiting to send. Nothing is left to sell.
+            </div>
+          )}
           {selected.qty === 0 && deduct && (
             <div className="mb-4 rounded-md border border-[#D4A72C] bg-[#D4A72C14] p-3">
               <div className="text-[13px] font-semibold text-[#B45309] mb-1">
@@ -5686,8 +6428,8 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
           )}
           <div className="flex gap-3">
             <div className="flex-1">
-              <Field label={deduct && selected.qty > 0 ? `Quantity sold (max ${selected.qty})` : "Quantity sold"}>
-                <input type="number" min="1" max={deduct && selected.qty > 0 ? selected.qty : undefined} value={qty} onChange={(e) => setQty(e.target.value)} className={inputCls} />
+              <Field label={deduct && avail > 0 ? `Quantity sold (max ${avail})` : "Quantity sold"}>
+                <input type="number" min="1" max={deduct && avail > 0 ? avail : undefined} value={qty} onChange={(e) => setQty(e.target.value)} className={inputCls} />
               </Field>
             </div>
             <div className="flex-1">
@@ -5897,6 +6639,11 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
               )}
             </div>
           )}
+          <Field label="Date sold" hint="Leave as today, or pick the day it really happened">
+            <input type="date" value={soldOn || todayYmd()} max={todayYmd()}
+              onChange={(e) => setSoldOn(e.target.value)} className={inputCls} />
+          </Field>
+          <SaleCollectionFields value={col} onChange={setCol} />
           <div className="text-sm text-[#5A6472] mb-3">
             Total:{" "}
             <span className="text-[#2563EB] font-bold">KES {total.toLocaleString()}</span>{" "}
@@ -5935,8 +6682,10 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
                 corrected above, or it is recorded as another branch's goods. */}
             <button
               onClick={() => {
-                onSell({ code: selected.code, qty: n, buyer, phone, paid: payment === "Paid",
-                         total, method, deduct, sourceBranch });
+                onSell({ code: selected.code, name: selected.name || undefined, qty: n, buyer, phone,
+                         paid: payment === "Paid", total, method, deduct, sourceBranch,
+                         collection: collectionPayload(col),
+                         when: soldOn && soldOn !== todayYmd() ? new Date(`${soldOn}T12:00`) : null });
                 reset();
               }}
               disabled={blocked}

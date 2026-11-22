@@ -754,3 +754,19 @@ leaves room for these.
 ---
 
 Developed by **Josphat Mbugua Kagiri**
+
+
+## Offline sales and "to be collected" (supabase/sale_collection_offline.sql)
+
+Run `supabase/sale_collection_offline.sql` once in the Supabase SQL editor (safe to run twice).
+
+- **No signal?** A sale is saved on the phone and sent by itself when the signal returns.
+  A bar at the top says how many are waiting. Each sale carries a random reference, so a
+  sale sent twice is still one sale and takes the stock off once. If another phone sold the
+  same one-off part meanwhile, the sale is still recorded, the count stops at 0 and the
+  stock ledger says "check the count".
+- **Sell and Manual sale** both have **Date sold** (today or any past day) and
+  **The goods: Handed over / To be collected**. **+ Add collector details** is optional:
+  name, phone, ID number and the day they will collect. Nothing is printed on receipts.
+- **All Sales** shows a **To be collected (n)** filter and a **Mark as collected** button
+  (any staff). Admins can still correct a sale's date with **Edit sale**.

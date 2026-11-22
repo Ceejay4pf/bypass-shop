@@ -19,6 +19,10 @@ import {
 } from "./shopScope.js";
 import { toLoginEmail } from "./auth.js";
 import { shopName } from "./shopInfo.js";
+import {
+  newRef, enqueueSale, queuedSales, removeSale, markFailed, bumpTries,
+  isNetworkError, isAuthError, isOffline,
+} from "./offlineQueue.js";
 
 /* ---------------------------------------------------------
    WHICH SHOPS EXIST, AND WHICH ONE THIS SCREEN IS SHOWING
@@ -288,6 +292,33 @@ export function itemToRow(i) {
   };
 }
 
+/* ---- READING PAST THE 1000-ROW CEILING ----
+   The database hands back at most 1000 rows per request, however many exist, and says
+   nothing when it cuts the list off. That is how parts "deleted themselves" once the
+   stock list passed 1000: the rows were still in the database, the app simply never
+   received them. So every list that can grow past 1000 is read a page at a time until a
+   short page says there is no more. `build` must return a FRESH query each call, with a
+   stable order (ties broken on a unique column) so no row is skipped or repeated
+   between pages. */
+const PAGE_SIZE = 1000;
+async function fetchAllRows(build, max = Infinity, pageSize = PAGE_SIZE) {
+  /* Stops only on an EMPTY page, and moves on by what actually came back. A project
+     whose row ceiling is set below the page size would otherwise hand back a "short"
+     page and be mistaken for the end of the list — which is the same silent cut-off
+     this function exists to prevent. One extra empty request at the end is the price. */
+  const rows = [];
+  let from = 0;
+  while (from < max) {
+    const to = Math.min(from + pageSize, max) - 1;
+    const { data, error } = await build().range(from, to);
+    if (error) throw error;
+    if (!data || !data.length) break;
+    rows.push(...data);
+    from += data.length;
+  }
+  return rows;
+}
+
 /* ---- INVENTORY ---- */
 
 /* Every column EXCEPT images. Photos are base64 data URLs held in the row,
@@ -300,20 +331,22 @@ const ITEM_COLUMNS =
   "color,name,price,qty,min_qty,location,supplier,notes,status,created_by,created_at";
 
 export async function fetchInventory() {
-  const { data, error } = await shopFrom("inventory")
-    .select(ITEM_COLUMNS)
-    .order("created_at", { ascending: false });
-  if (error) throw error;
+  const data = await fetchAllRows(() =>
+    shopFrom("inventory")
+      .select(ITEM_COLUMNS)
+      .order("created_at", { ascending: false })
+      .order("code", { ascending: true }));
   return data.map(rowToItem);
 }
 
 /* The photos, fetched after the list is already on screen. Returns a map of
    code -> images array so the caller can merge them in. */
 export async function fetchInventoryImages() {
-  const { data, error } = await shopFrom("inventory")
-    .select("code,images")
-    .not("images", "is", null);
-  if (error) throw error;
+  const data = await fetchAllRows(() =>
+    shopFrom("inventory")
+      .select("code,images")
+      .not("images", "is", null)
+      .order("code", { ascending: true }), Infinity, 200);   // photos are heavy: small pages
   const map = {};
   for (const r of data) {
     if (Array.isArray(r.images) && r.images.length) map[r.code] = r.images;
@@ -617,7 +650,7 @@ export async function addStock(code, amount, byName, supplier = "", { batch = fa
   return newQty;
 }
 
-export async function sellItem({ code, qty, buyer, phone, paid, total, method = "Cash", deduct = true, sourceBranch = "" }, byName) {
+async function legacySellItem({ code, qty, buyer, phone, paid, total, method = "Cash", deduct = true, sourceBranch = "" }, byName) {
   let newQty = null;
   if (deduct) {
     // Sold from THIS branch — atomically reduce our stock.
@@ -652,6 +685,267 @@ export async function sellItem({ code, qty, buyer, phone, paid, total, method = 
     byName
   );
   return newQty;
+}
+
+/* A sale entered by hand: a part that is not on the list, and/or a sale that happened
+   on another day. The sale row carries the date it REALLY happened (`ts`), and every
+   report, cash book and sales list reads that column, so a sale entered today for three
+   months ago appears three months ago and not today.
+
+   A part not on the list is stored under the code MANUAL with the typed name, so it
+   still prints, totals and reports like any other sale; nothing is added to stock.
+   Stock is only reduced when asked, and only for a part that really is on the list. */
+async function legacyRecordManualSale(
+  { when, code = "", name, qty, unitPrice, buyer = "", phone = "", paid = true,
+    method = "Cash", deduct = false },
+  byName
+) {
+  const q = Math.max(1, Math.floor(Number(qty) || 1));
+  const price = Math.max(0, Number(unitPrice) || 0);
+  const total = q * price;
+  const ts = (when instanceof Date && !isNaN(when) ? when : new Date()).toISOString();
+  const backdated = Date.now() - new Date(ts).getTime() > 24 * 3600 * 1000;
+  const inStock = Boolean(code) && code !== "MANUAL";
+  const saleCode = inStock ? code : "MANUAL";
+  const saleName = String(name || "").trim() || saleCode;
+
+  let remaining = null;
+  if (inStock && deduct) {
+    const { data, error } = await shopRpc("sell_item", { p_code: code, p_qty: q });
+    if (error) throw error;
+    remaining = data;
+  }
+
+  const row = { ts, code: saleCode, name: saleName, qty: q, buyer, phone, paid, total,
+                by_name: byName, method: method || "Cash" };
+  let { error } = await shopFrom("sales").insert(row);
+  if (error && (error.code === "PGRST204" || /method/.test(error.message || ""))) {
+    const { method: _drop, ...noMethod } = row;
+    ({ error } = await shopFrom("sales").insert(noMethod));
+  }
+  if (error) {
+    throw new Error(
+      "The sale was not saved: " + (error.message || "unknown error") +
+      (inStock && deduct ? " (stock was already reduced — correct the count in Edit Parts)" : ""));
+  }
+
+  if (inStock) {
+    await addMovement({
+      ts, code, type: "sale", qty: q, by_name: byName, buyer, paid, remaining,
+      reason: backdated ? "Entered later for an earlier date" + (deduct ? "" : " — stock not changed") : undefined,
+    });
+  }
+  /* The activity feed is "what happened today": a sale from three months ago does not
+     belong in it, and would also email the owner about a sale that is old news. */
+  if (!backdated) {
+    await addNotification({ type: "sale", code: saleCode, name: saleName, qty: q, by_name: byName,
+                            buyer, phone, paid, total, remaining });
+  }
+  return { total, ts };
+}
+
+/* ---------------------------------------------------------
+   SELLING — online, offline, and "to be collected"
+
+   sellItem (the Sell screen) and recordManualSale (a part not on the list, or a sale
+   for an earlier date) both end up in postSale. postSale sends ONE database call,
+   record_sale_synced, which saves the sale, takes the stock off and logs the
+   movement in a single transaction, keyed by a random `ref`.
+
+   - With signal: it goes straight through.
+   - Without signal (or if the call dies on the way): the sale is kept on the phone
+     (offlineQueue.js) and sent when the signal returns. Because the ref is the same,
+     sending twice can never deduct twice.
+   - On a database that has not had supabase/sale_collection_offline.sql run yet, the
+     old two-step path is used, unchanged, so nothing stops working in the meantime.
+     (Collection details need the migration; asking for them without it says so.)
+
+   `collection` is optional everywhere:
+     { fulfilment: "pending" | "collected", collector_name, collector_phone,
+       collector_id_no, collect_on: "YYYY-MM-DD", collected_at }
+   Leave it out and the sale is an ordinary collected one.
+--------------------------------------------------------- */
+const RECENT_MS = 24 * 3600 * 1000;
+
+async function rpcRecordSale(s) {
+  return supabase.rpc("record_sale_synced", {
+    p_shop: s.shopId || currentShopId(),
+    p_ref: s.ref,
+    p_code: s.code || "MANUAL",
+    p_name: s.name,
+    p_qty: s.qty,
+    p_buyer: s.buyer || "",
+    p_phone: s.phone || "",
+    p_paid: s.paid !== false,
+    p_total: Number(s.total) || 0,
+    p_by: s.by || "",
+    p_method: s.method || "Cash",
+    p_ts: s.ts || null,
+    p_deduct: Boolean(s.deduct),
+    p_collection: s.collection || null,
+    p_reason: s.reason || null,
+  });
+}
+
+function keepOnPhone(sale) {
+  const entry = { ...sale, ts: sale.ts || new Date().toISOString() };
+  try {
+    enqueueSale(entry);
+  } catch {
+    throw new Error(
+      "There is no signal and this phone has no room left to keep the sale, so it was NOT saved. " +
+      "Write it down and enter it when the signal is back."
+    );
+  }
+  return { queued: true, remaining: null, total: entry.total, ts: entry.ts };
+}
+
+/* Notification + owner email, once, after the database has the sale. Skipped for a
+   sale from another shop's session (the phone switched shops while it waited) and
+   for old sales — the feed is "what happened today". */
+async function afterSale(sale, data) {
+  if (data?.duplicate) return;
+  if (sale.shopId && sale.shopId !== currentShopId()) return;
+  const when = sale.ts ? new Date(sale.ts).getTime() : Date.now();
+  if (Date.now() - when > RECENT_MS) return;
+  const code = sale.code || "MANUAL";
+  await addNotification({
+    type: "sale", code, name: sale.name, qty: sale.qty, by_name: sale.by,
+    buyer: sale.buyer, phone: sale.phone, paid: sale.paid, total: sale.total,
+    remaining: data?.remaining ?? null,
+  }).catch(() => {});
+  if (sale.kind === "sell") {
+    emailAdmin(
+      `${shopName()} — stock sold: ${code}`,
+      `Stock was deducted from a sale:<br><br><b>${code}</b> — ${sale.name}<br>Sold: ${sale.qty}` +
+        `${data?.remaining != null ? ` (remaining: ${data.remaining})` : ""}<br>` +
+        `Customer: ${sale.buyer || "—"}${sale.phone ? " · " + sale.phone : ""}<br>` +
+        `Total: KES ${Number(sale.total || 0).toLocaleString()} — ${sale.paid ? "Paid" : "Pending"}` +
+        `${sale.collection?.fulfilment === "pending" ? "<br>Goods: to be collected" : ""}`,
+      sale.by
+    );
+  }
+}
+
+const hasCollectionDetails = (c) => Boolean(c) && (
+  c.fulfilment === "pending" || c.collector_name || c.collector_phone || c.collector_id_no || c.collect_on);
+
+async function postSale(sale, legacy) {
+  const shopId = currentShopId();
+  const s = { ...sale, ref: sale.ref || newRef(), shopId };
+  if (!shopId) {
+    if (hasCollectionDetails(s.collection)) {
+      throw new Error("Open your shop's own link and sign in before using collection details.");
+    }
+    return { queued: false, remaining: await legacy(), total: s.total, ts: s.ts };
+  }
+  if (isOffline()) return keepOnPhone(s);
+
+  let res;
+  try { res = await rpcRecordSale(s); } catch (e) { res = { error: e, status: 0 }; }
+  const { data, error, status } = res;
+  if (!error) {
+    await afterSale(s, data);
+    return { queued: false, remaining: data?.remaining ?? null, total: s.total, ts: s.ts,
+             saleId: data?.sale_id, short: Boolean(data?.short) };
+  }
+  if (error.code === "PGRST202" || /could not find the function/i.test(error.message || "")) {
+    if (hasCollectionDetails(s.collection)) {
+      throw new Error("Run supabase/sale_collection_offline.sql in the Supabase SQL editor to switch collection details on.");
+    }
+    return { queued: false, remaining: await legacy(), total: s.total, ts: s.ts };
+  }
+  if (isNetworkError(error, status)) return keepOnPhone(s);
+  throw error;
+}
+
+export async function sellItem(args, byName) {
+  const { code, qty, buyer = "", phone = "", paid, total, method = "Cash",
+          deduct = true, sourceBranch = "", collection = null, when = null } = args;
+  const name = args.name || (isOffline() ? code : await itemName(code));
+  return postSale({
+    kind: "sell", code, name, qty, buyer, phone, paid, total, method, deduct,
+    by: byName, collection,
+    ts: when instanceof Date && !isNaN(when) ? when.toISOString() : null,
+    reason: deduct ? undefined : `From ${sourceBranch || "another branch"} — not deducted here`,
+  }, () => legacySellItem({ code, qty, buyer, phone, paid, total, method, deduct, sourceBranch }, byName));
+}
+
+export async function recordManualSale(args, byName) {
+  const { when, code = "", name, qty, unitPrice, buyer = "", phone = "", paid = true,
+          method = "Cash", deduct = false, collection = null } = args;
+  const q = Math.max(1, Math.floor(Number(qty) || 1));
+  const price = Math.max(0, Number(unitPrice) || 0);
+  const date = when instanceof Date && !isNaN(when) ? when : new Date();
+  const inStock = Boolean(code) && code !== "MANUAL";
+  const saleName = String(name || "").trim() || (inStock ? code : "MANUAL");
+  const res = await postSale({
+    kind: "manual", code: inStock ? code : "MANUAL", name: saleName, qty: q, buyer, phone,
+    paid, total: q * price, method, deduct: inStock && deduct, by: byName, collection,
+    ts: date.toISOString(),
+  }, () => legacyRecordManualSale(args, byName));
+  return { ...res, total: q * price, ts: date.toISOString() };
+}
+
+/* Send what is waiting. Stops at the first sign the network is down (the rest would
+   fail the same way); a sale the database refuses for its own reasons is marked
+   failed so it shows in the bar and cannot block the ones behind it. */
+let flushing = false;
+export async function flushOfflineSales() {
+  if (flushing) return { sent: 0, left: queuedSales().filter((s) => !s.failed).length };
+  flushing = true;
+  let sent = 0;
+  try {
+    for (const s of queuedSales()) {
+      if (s.failed) continue;
+      if (isOffline()) break;
+      bumpTries(s.ref);
+      let res;
+      try { res = await rpcRecordSale(s); } catch (e) { res = { error: e, status: 0 }; }
+      const { data, error, status } = res;
+      if (!error) {
+        removeSale(s.ref);
+        sent++;
+        await afterSale(s, data);
+        continue;
+      }
+      if (isNetworkError(error, status) || isAuthError(error, status)) break;
+      markFailed(s.ref, error.message || "The shop's database did not accept it");
+    }
+  } finally {
+    flushing = false;
+  }
+  return { sent, left: queuedSales().filter((s) => !s.failed).length };
+}
+
+/* Called once by the app. Tries now, when the phone says it is back online, and
+   every 20 seconds while anything is waiting. Returns the function that stops it. */
+export function startOfflineSync(onSynced) {
+  const tick = async () => {
+    if (isOffline() || !queuedSales().some((s) => !s.failed)) return;
+    const r = await flushOfflineSales();
+    if (r.sent) onSynced?.(r);
+  };
+  window.addEventListener("online", tick);
+  const id = setInterval(tick, 20000);
+  tick();
+  return () => { window.removeEventListener("online", tick); clearInterval(id); };
+}
+
+/* Mark goods collected / not yet collected, or fill in who. Any staff member of the
+   shop may do this — it moves no money and no stock — and every change is recorded. */
+export async function setSaleCollection(saleId, patch, byName) {
+  const { data, error } = await supabase.rpc("set_sale_collection", {
+    p_sale_id: saleId, p_by: byName, p_patch: patch,
+  });
+  if (error) {
+    if (/set_sale_collection|schema cache|could not find/i.test(error.message || "") &&
+        !/signed in|returned|nothing/i.test(error.message || "")) {
+      throw new Error("Run supabase/sale_collection_offline.sql in the Supabase SQL editor to switch collection details on.");
+    }
+    throw error;
+  }
+  return data;
 }
 
 export async function adjustQty(code, newQty, reason, byName, { batch = false } = {}) {
@@ -932,11 +1226,12 @@ export function emailAdmin(subject, message, who) {
 
 /* ---- STOCK MOVEMENTS ---- */
 export async function fetchMovements(code) {
-  let q = shopFrom("stock_movements").select("*").order("ts", { ascending: false });
-  if (code) q = q.eq("code", code);
-  const { data, error } = await q;
-  if (error) throw error;
-  return data;
+  return fetchAllRows(() => {
+    let q = shopFrom("stock_movements").select("*")
+      .order("ts", { ascending: false }).order("id", { ascending: true });
+    if (code) q = q.eq("code", code);
+    return q;
+  });
 }
 export async function addMovement(m) {
   let { error } = await shopFrom("stock_movements").insert(m);
@@ -1262,16 +1557,26 @@ export function rowToSale(r) {
     // Both arrive with later migrations; absent is fine, never fatal.
     method: r.method || "",
     returnedAt: r.returned_at ? new Date(r.returned_at).getTime() : null,
+    // Arrive with supabase/edit_sale.sql; absent is fine.
+    editedAt: r.edited_at ? new Date(r.edited_at).getTime() : null,
+    editedBy: r.edited_by || "",
+    // Arrive with supabase/sale_collection_offline.sql; absent means an ordinary collected sale.
+    fulfilment: r.fulfilment === "pending" ? "pending" : "collected",
+    collectorName: r.collector_name || "",
+    collectorPhone: r.collector_phone || "",
+    collectorIdNo: r.collector_id_no || "",
+    collectOn: r.collect_on || "",
+    collectedAt: r.collected_at ? new Date(r.collected_at).getTime() : null,
+    handedOverBy: r.handed_over_by || "",
   };
 }
 
 export async function fetchSales(limit = 500) {
-  const { data, error } = await shopFrom("sales")
-    .select("*")
-    .order("ts", { ascending: false })
-    .limit(limit);
-  if (error) throw error;
-  return data;
+  /* Paged: a bare .limit(2000) or .limit(5000) is still cut to 1000 by the database,
+     which would drop the oldest sales from long-period reports without a word. */
+  return fetchAllRows(() =>
+    shopFrom("sales").select("*")
+      .order("ts", { ascending: false }).order("id", { ascending: true }), limit);
 }
 
 /* HOW MANY SALES THERE HAVE EVER BEEN — the number only, not the rows.
@@ -1311,6 +1616,38 @@ export async function undoSale(saleId, byName, reason = "", restock = true) {
   });
   if (error) throw error;
   return data;
+}
+
+/* ---- CORRECTING A SALE (admin only) ----
+   Changes the sale IN PLACE and writes who changed what, from what to what, to
+   sale_edits. The permission check is in the database function, not here — hiding a
+   button is not security. Stock is deliberately not touched: if the quantity changed,
+   the count is corrected in Edit Parts, where it is recorded as its own movement.
+   `patch` may hold: name, qty, total, buyer, phone, paid, method, ts (ISO string). */
+export async function editSale(saleId, patch, byName, reason = "") {
+  const { data, error } = await supabase.rpc("edit_sale", {
+    p_sale_id: saleId,
+    p_by: byName,
+    p_patch: patch,
+    p_reason: reason || null,
+  });
+  if (error) {
+    if (/edit_sale|function|schema cache/i.test(error.message || "") && !/admin|nothing/i.test(error.message || "")) {
+      throw new Error("Run supabase/edit_sale.sql in the Supabase SQL editor to switch sale editing on.");
+    }
+    throw error;
+  }
+  return data;
+}
+
+/* What was changed on one sale, newest first. */
+export async function fetchSaleEdits(saleId) {
+  const { data, error } = await shopFrom("sale_edits")
+    .select("edited_at,edited_by,changes,reason")
+    .eq("sale_id", saleId)
+    .order("edited_at", { ascending: false });
+  if (error) throw error;
+  return data || [];
 }
 
 /* ---- PER-PERSON ACTIVITY (admin only) ---- */
@@ -1906,10 +2243,15 @@ export function rowToStockAdjustment(r) {
 }
 
 export async function fetchStockAdjustments(limit = 2000) {
-  return softList(
-    shopFrom("stock_adjustments").select("*")
-      .order("happened_on", { ascending: false }).limit(limit),
-    rowToStockAdjustment);
+  /* A bare .limit(2000) is still cut to 1000 by the database, so read it in pages. */
+  try {
+    const rows = await fetchAllRows(() =>
+      shopFrom("stock_adjustments").select("*")
+        .order("happened_on", { ascending: false }).order("id", { ascending: true }));
+    return rows.slice(0, limit).map(rowToStockAdjustment);
+  } catch {
+    return [];
+  }
 }
 
 /* `value` is stored signed. Written off is negative, so the caller is not trusted

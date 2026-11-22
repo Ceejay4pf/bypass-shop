@@ -1,6 +1,6 @@
 {
-  "name": "Auto Spares — Shop System",
-  "short_name": "Auto Spares",
+  "name": "Motormate Auto Spares Shop",
+  "short_name": "Motormate",
   "description": "Inventory & sales for a spare-parts shop.",
   "start_url": "/?app=1",
   "scope": "/",

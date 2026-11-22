@@ -23,7 +23,7 @@ export const isConfigured = Boolean(url && anonKey);
 export const projectUrl = url || "";
 if (!isConfigured) {
   console.warn(
-    "[Bypass Shop] Supabase keys missing. Create a .env file from .env.example."
+    "[Motormate] Supabase keys missing. Create a .env file from .env.example."
   );
 }
 

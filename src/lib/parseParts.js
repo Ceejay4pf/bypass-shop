@@ -343,8 +343,13 @@ function readYears(text) {
    supplier's list is written. Prices need a marker so a model number is
    never mistaken for money. */
 function readPrice(text) {
+  /* The letter markers (ksh, kes, sh, shs, price) must START a word. Without that,
+     "sh" matched the end of "Wish" and "Rush": "Toyota Wish 2010" was read as the
+     model "Wi" plus a price of KES 2010 — which is how a Wish kept being saved as
+     "Wi". Only @ and = are allowed to sit against the letter before them. */
   const m =
-    text.match(/(?:@|ksh?|kes|shs?|price|=)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
+    text.match(/(?:@|=|\b(?:ksh?s?|kes|shs?|price)\b\.?)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
+    text.match(/\b(?:ksh?s?|kes|shs?)(?=\d)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
     text.match(/([\d,]{4,})\s*(?:\/=|\/-|bob|shillings?)/i);
   if (!m) return null;
   const n = Number(String(m[1]).replace(/,/g, ""));

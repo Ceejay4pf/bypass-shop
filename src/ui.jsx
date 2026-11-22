@@ -291,6 +291,79 @@ export function ItemCard({ item, categories, onDelete }) {
   );
 }
 
+/* A part in a quarter of the room. The full ItemCard is a whole row — photo, three lines
+   of detail, location, supplier note — so a section of 300 parts was 300 screens of
+   scrolling. This one keeps what is needed to recognise and sell the part (code, name,
+   car, side, condition, stock, price) and drops the rest, so two sit side by side on a
+   phone and four on a wide screen. Everything dropped is one tap away: tapping opens the
+   same movement history the full card does. */
+export function CompactItemCard({ item, categories, number = null }) {
+  const cat = categories.find((c) => c.key === item.cat) || categories[0] || {};
+  const images = Array.isArray(item.images) ? item.images.filter(Boolean) : [];
+  const [showImg, setShowImg] = useState(false);
+  const mode = useThemeMode();
+  const cond = readableOnDark(condColor(item.condition), mode);
+  const { position, hand } = splitSide(item.cat, item.side);
+  const sideBadge = readableOnDark(position === "Rear" ? "#B7791F" : "#1E7F4F", mode);
+  const out = isOutOfStock(item);
+  const low = !out && Number(item.qty) <= reorderLevel(item);
+  const stockCls = out ? "text-[#DC3B2E]" : low ? "text-[#2563EB]" : "text-[#15926A]";
+  const car = [item.brand, item.model, item.series].filter(Boolean).join(" ");
+  const years = item.yearFrom
+    ? `${item.yearFrom}${item.yearTo && item.yearTo !== item.yearFrom ? `–${item.yearTo}` : ""}`
+    : "";
+  return (
+    <div className="flex items-stretch bg-[#FFFFFF] border border-[#DEE3E9] rounded-md overflow-hidden hover:border-[#C2CAD3] transition-colors h-full">
+      <div className="w-1.5 shrink-0" style={{ backgroundColor: cat.color || "#6B7480" }} />
+      <div className="flex-1 min-w-0 px-2 py-1.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="font-mono text-[11px] tracking-wide text-[#1B2430] bg-[#EEF2F6] border border-[#DEE3E9] px-1.5 rounded truncate">
+            {number != null ? `${number}. ` : ""}{item.code}
+          </span>
+          <span className="flex items-center gap-1 shrink-0">
+            {images.length ? (
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={(e) => { e.stopPropagation(); setShowImg(true); }}
+                className="text-[#5A6472] hover:text-[#2563EB] cursor-zoom-in"
+                title="View photo"
+              >
+                <ImagePlus size={13} />
+              </span>
+            ) : null}
+            <span className={`text-[11px] font-bold ${stockCls}`}>{out ? "None" : `${item.qty} in stock`}</span>
+          </span>
+        </div>
+        <p className="text-[#1B2430] text-[13px] font-medium leading-tight mt-1 line-clamp-2">
+          {item.name || car}
+        </p>
+        <p className="text-[#5A6472] text-[11px] leading-tight mt-0.5 truncate">
+          {car}{years ? ` · ${years}` : ""}
+        </p>
+        <div className="flex items-center gap-1 mt-1 flex-wrap text-[10px]">
+          {item.condition ? (
+            <span className="px-1 rounded font-semibold" style={{ backgroundColor: cond + "22", color: cond }}>
+              {item.condition}
+            </span>
+          ) : null}
+          {position ? (
+            <span className="px-1 rounded font-bold" style={{ backgroundColor: sideBadge + "22", color: sideBadge }}>
+              {position}
+            </span>
+          ) : null}
+          {hand && hand !== "Not Applicable" ? <span className="text-[#5A6472]">{hand}</span> : null}
+          {item.variant ? <span className="px-1 rounded font-semibold bg-[#2E86DE22] text-[#2E86DE]">{item.variant}</span> : null}
+          <span className="ml-auto text-[#2563EB] font-bold text-[11px]">
+            KES {Number(item.price).toLocaleString()}
+          </span>
+        </div>
+      </div>
+      {showImg && <ImageLightbox images={images} onClose={() => setShowImg(false)} />}
+    </div>
+  );
+}
+
 /* Dashboard stat card. Pass onClick to make it a tappable shortcut. */
 export function StatCard({ icon: Icon, label, value, sub, tone = "gold", onClick }) {
   const tones = {

@@ -37,7 +37,7 @@ const digits = (v) => String(v || "").replace(/\D/g, "");
    no-database fallback, and copied into Jaspare's row by step 08 so the database is
    the single source once the migration has run. */
 const JASPARE = {
-  name: "Bypass Shop Jaspare Branch",
+  name: "Motormate Auto Spares Shop",
   tagline: "Dealers in spare parts — Japanese cars",
   location: "Near Total Northlands",
   poBox: "",
@@ -147,5 +147,5 @@ export function shopName() {
   if (s && s.name) return s.name;
   const slug = currentShopSlug();
   const known = slug ? KNOWN_SHOPS.find((k) => k.slug === slug) : null;
-  return (known && known.name) || "Bypass Shop";
+  return (known && known.name) || "Motormate Auto Spares Shop";
 }
