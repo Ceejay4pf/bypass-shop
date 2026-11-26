@@ -18,6 +18,7 @@
 
    Nothing in this file calculates anything.
 --------------------------------------------------------- */
+import { openDocument } from "./DocViewer.jsx";
 import React from "react";
 import {
   Landmark, Smartphone, Banknote, Printer, Loader2, Check, AlertTriangle, Trash2,
@@ -253,11 +254,9 @@ export function printDoc(user) {
 }
 
 export function printHtml(html) {
-  const w = window.open("", "_blank");
-  if (!w) { alert("Allow pop-ups to print."); return false; }
-  w.document.write(html);
-  w.document.close();
-  return true;
+  /* Opens the paper inside the system (Back button, Download & Share) rather than
+     in a new browser tab — see DocViewer.jsx. */
+  return openDocument(html);
 }
 
 /* ---------------- small date helpers ---------------- */

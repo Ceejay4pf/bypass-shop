@@ -79,6 +79,10 @@ export const SCOPED_TABLES = [
   "stock_adjustments",
   /* Who corrected which sale — supabase/edit_sale.sql. */
   "sale_edits",
+  /* Parts that were deleted (a full copy, so Undo can bring them back) and sales that
+     were deleted — supabase/deleted_parts_and_sales.sql. */
+  "deleted_parts",
+  "deleted_sales",
 ];
 
 export const isScopedTable = (table) => SCOPED_TABLES.includes(String(table || ""));

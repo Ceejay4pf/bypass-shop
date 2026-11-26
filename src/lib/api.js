@@ -439,24 +439,70 @@ export const DISPOSALS = [
 export const disposalLabel = (key) =>
   DISPOSALS.find((d) => d.key === key)?.label || key || "";
 
-/* Remove a part from the books, recording where it went.
-   The item row goes, but stock_movements keeps the story - deliberately
-   not linked by a foreign key, so the trail survives the deletion. */
+/* Remove a part from the books. `disposal` is OPTIONAL: pass {} (or nothing) to delete
+   without saying where it went — the "Delete without a reason" button does exactly that.
+
+   BEFORE the row goes, a full copy is filed in deleted_parts (see
+   supabase/deleted_parts_and_sales.sql). That copy is what makes Undo possible: the list of
+   deleted parts can put the part back exactly as it was, however long ago it was deleted.
+   If the copy cannot be filed the part is NOT deleted — a deletion that cannot be undone is
+   the one thing this must never do quietly.
+
+   stock_movements keeps the story too - deliberately not linked by a foreign key, so the
+   trail survives the deletion. */
+const ARCHIVE_SETUP_MSG =
+  "Run supabase/deleted_parts_and_sales.sql in the Supabase SQL editor to switch on deleted parts and undo.";
+const archiveTableMissing = (e) =>
+  e?.code === "PGRST205" || e?.code === "42P01" ||
+  /deleted_parts|schema cache|does not exist|could not find the table/i.test(e?.message || "");
+
 export async function deleteItem(code, byName, disposal = {}, { batch = false } = {}) {
-  // Read what we're about to lose, so the record names the part rather
-  // than just its code. Best-effort: a missing row must not block a delete.
-  let name = null;
-  let qty = null;
+  // Read what we're about to lose, so the record names the part rather than just its
+  // code, and so a complete copy can be kept for Undo.
+  let snapshot = null;
   try {
-    const { data } = await shopFrom("inventory").select("name,qty").eq("code", code).single();
-    name = data?.name ?? null;
-    qty = data?.qty ?? null;
+    const { data } = await shopFrom("inventory").select("*").eq("code", code).single();
+    snapshot = data || null;
   } catch {
     /* the part may already be gone; carry on with what we have */
   }
+  const name = snapshot?.name ?? null;
+  const qty = snapshot?.qty ?? null;
+
+  let archiveId = null;
+  if (snapshot) {
+    const { data: filed, error: archiveErr } = await shopFrom("deleted_parts")
+      .insert({
+        code,
+        name,
+        qty,
+        snapshot,
+        deleted_by: byName || null,
+        disposal: disposal.disposal || null,
+        taken_by: disposal.takenBy || null,
+        logistics: disposal.logistics || null,
+        reason: disposal.reason || null,
+      })
+      .select("id")
+      .single();
+    if (archiveErr) {
+      throw new Error(
+        archiveTableMissing(archiveErr)
+          ? ARCHIVE_SETUP_MSG
+          : `A copy of ${code} could not be kept, so it was not deleted. ${archiveErr.message || ""}`.trim()
+      );
+    }
+    archiveId = filed?.id || null;
+  }
 
   const { error } = await shopFrom("inventory").delete().eq("code", code);
-  if (error) throw error;
+  if (error) {
+    // Don't leave a "deleted" entry behind for a part that is still on the shelf.
+    if (archiveId) {
+      try { await shopFrom("deleted_parts").delete().eq("id", archiveId); } catch { /* best effort */ }
+    }
+    throw error;
+  }
 
   const extra = {
     disposal: disposal.disposal || null,
@@ -477,6 +523,75 @@ export async function deleteItem(code, byName, disposal = {}, { batch = false } 
     ...extra,
   });
   return { code, name, qty };
+}
+
+/* ---- DELETED PARTS: everything ever deleted, and the way back ---- */
+
+export function rowToDeletedPart(r) {
+  return {
+    id: r.id,
+    code: r.code,
+    name: r.name || "",
+    qty: Number(r.qty) || 0,
+    deletedAt: r.deleted_at ? new Date(r.deleted_at).getTime() : 0,
+    deletedBy: r.deleted_by || "",
+    disposal: r.disposal || "",
+    takenBy: r.taken_by || "",
+    logistics: r.logistics || "",
+    reason: r.reason || "",
+    restoredAt: r.restored_at ? new Date(r.restored_at).getTime() : null,
+    restoredBy: r.restored_by || "",
+  };
+}
+
+/* Newest first, paged past the 1000-row ceiling like every list that can grow. The
+   snapshot itself (photos and all) is NOT fetched here — it is only read when a part is
+   actually restored. */
+export async function fetchDeletedParts() {
+  let rows;
+  try {
+    rows = await fetchAllRows(() =>
+      shopFrom("deleted_parts")
+        .select("id,code,name,qty,deleted_at,deleted_by,disposal,taken_by,logistics,reason,restored_at,restored_by")
+        .order("deleted_at", { ascending: false })
+        .order("id", { ascending: true }));
+  } catch (e) {
+    throw new Error(archiveTableMissing(e) ? ARCHIVE_SETUP_MSG : e.message || "Couldn't load the deleted parts.");
+  }
+  return rows.map(rowToDeletedPart);
+}
+
+/* Put a deleted part back exactly as it was: same code, details, photos, price and the
+   quantity it had when it was deleted. The entry stays in the list, marked restored. */
+export async function restoreDeletedPart(id, byName) {
+  const { data: rec, error: rerr } = await shopFrom("deleted_parts")
+    .select("id,code,name,qty,snapshot,restored_at")
+    .eq("id", id)
+    .single();
+  if (rerr) throw new Error(archiveTableMissing(rerr) ? ARCHIVE_SETUP_MSG : rerr.message || "Couldn't find that deleted part.");
+  if (rec.restored_at) throw new Error(`${rec.code} was already put back.`);
+
+  const { data: existing } = await shopFrom("inventory").select("code").eq("code", rec.code).maybeSingle();
+  if (existing) {
+    throw new Error(`There is already a part with the code ${rec.code} on the list, so this one can't be put back.`);
+  }
+
+  const row = { ...rec.snapshot };
+  delete row.updated_at;                       // the database stamps it afresh
+  const { error: ierr } = await shopFrom("inventory").insert(row);
+  if (ierr) throw ierr;
+
+  await shopFrom("deleted_parts")
+    .update({ restored_at: new Date().toISOString(), restored_by: byName || null })
+    .eq("id", id);
+
+  const qty = Number(rec.snapshot?.qty) || 0;
+  await addNotification({ type: "new_item", code: rec.code, name: rec.name, qty, by_name: byName, remaining: qty });
+  await addMovement({
+    code: rec.code, type: "new_item", qty, by_name: byName, remaining: qty,
+    reason: "Put back — deletion undone",
+  });
+  return { code: rec.code, name: rec.name, qty };
 }
 
 /* ---- BULK ACTIONS: one notification for the whole batch ----
@@ -1615,6 +1730,22 @@ export async function undoSale(saleId, byName, reason = "", restock = true) {
     p_restock: restock,
   });
   if (error) throw error;
+  return data;
+}
+
+/* ---- DELETING A SALE (admin only) ----
+   Removes the sale from the register and the reports — including one that was already
+   marked returned. A complete copy is filed in deleted_sales first, so the owner can
+   always see what was removed, when and by whom. Stock is not touched: if the goods came
+   back, use Returned first. The permission check is in the database function. */
+export async function deleteSale(saleId, byName) {
+  const { data, error } = await supabase.rpc("delete_sale", { p_sale_id: saleId, p_by: byName });
+  if (error) {
+    if (/delete_sale|function|schema cache/i.test(error.message || "") && !/admin|no longer/i.test(error.message || "")) {
+      throw new Error("Run supabase/deleted_parts_and_sales.sql in the Supabase SQL editor to switch sale deleting on.");
+    }
+    throw error;
+  }
   return data;
 }
 

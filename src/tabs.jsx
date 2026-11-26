@@ -14,7 +14,7 @@ import {
   Mic, MicOff,
 } from "lucide-react";
 import { THEME_CHOICES, useTheme, useThemeMode, readableOnDark, applyTheme, getTheme } from "./lib/theme.js";
-import { parsePartsList, rowToNewItem, sideMissing, planRows } from "./lib/parseParts.js";
+import { parsePartsList, rowToNewItem, sideMissing, planRows, splitPairRow } from "./lib/parseParts.js";
 /* Turns an Excel sheet, a Word table, a CSV or a PDF into the same lines
    somebody would have typed. It writes nothing — see the note at the top of
    src/lib/readDoc.js — so an uploaded document still goes through the reader and
@@ -60,6 +60,9 @@ import { publicLink } from "./lib/publicRoute.js";
    every other page carries. See the note at the top of src/lib/ledgerPrint.js. */
 import { salesReportHtml } from "./lib/ledgerPrint.js";
 import { printDoc, printHtml } from "./financeUI.jsx";
+import { openDocument } from "./DocViewer.jsx";
+import { findDuplicateGroups, dupKey } from "./lib/duplicates.js";
+import { compactBlock } from "./lib/compactStock.js";
 /* Which parts share a shelf, and what typing one price into that shelf would
    actually overwrite. Pure and node-testable on purpose — see the note at the top
    of src/lib/pricing.js. */
@@ -83,7 +86,7 @@ import {
   isBiometricSupported, isLockEnabled, enableLock, disableLock,
 } from "./lib/appLock.js";
 import {
-  CONDITIONS, SIDES, sidesFor, splitSide, POSITIONED_CATS, POSITION_ORDER,
+  CONDITIONS, SIDES, sidesFor, splitSide, POSITIONED_CATS, POSITION_ORDER, canSplitPair,
   BRANDS, PAYMENT, generateCode, formatLocation,
   LOW_STOCK_THRESHOLD, isLowStock, isOutOfStock, reorderLevel,
   categoryGroups, CATEGORY_COLORS,
@@ -539,16 +542,31 @@ function useLongPress(onLongPress, ms = 500) {
    shop, damaged - and then who has it now and who carried it there.
 
    Nothing is deleted until Confirm is pressed. */
-export function DeleteItemSheet({ item, onClose, onConfirm }) {
+export function DeleteItemSheet({ item, onClose, onConfirm, preset = null }) {
   const shops = useDirectory();
-  const [disposal, setDisposal] = useState("");
-  const [takenBy, setTakenBy] = useState("");
+  // `preset` arrives from Find duplicates: the reason is already known.
+  const [disposal, setDisposal] = useState(preset?.disposal || "");
+  const [takenBy, setTakenBy] = useState(preset?.takenBy || "");
   const [logistics, setLogistics] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
   const chosen = api.DISPOSALS.find((d) => d.key === disposal);
+
+  /* No reason asked: the part is deleted and the record simply has no "where it went". It is
+     still filed in Deleted parts, so nothing is lost and it can be put back. */
+  const goWithoutReason = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await onConfirm({});
+      onClose();
+    } catch (e) {
+      setErr(e.message || "Couldn't remove that part.");
+      setBusy(false);
+    }
+  };
 
   const go = async () => {
     if (!disposal) { setErr("Please say where the stock went."); return; }
@@ -589,8 +607,8 @@ export function DeleteItemSheet({ item, onClose, onConfirm }) {
 
         <div className="p-4">
           <div className="text-xs text-[#5A6472] mb-3 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3">
-            This takes the part off the shelf list for good. The record of where it went stays in the
-            ledger forever — so please say where it actually went.
+            This takes the part off the shelf list. It is kept in <b>Deleted parts</b> (Inventory), so it can
+            be put back at any time. Say where the stock went below — or delete it without giving a reason.
           </div>
 
           <Field label="Where did the stock go?">
@@ -668,6 +686,14 @@ export function DeleteItemSheet({ item, onClose, onConfirm }) {
             </div>
           )}
 
+          <button
+            onClick={goWithoutReason}
+            disabled={busy}
+            className="w-full mb-3 border border-[#DC3B2E] text-[#DC3B2E] rounded-md py-3 font-bold uppercase text-sm tracking-wide flex items-center justify-center gap-2 disabled:opacity-50"
+          >
+            <Trash2 size={16} /> Delete without a reason
+          </button>
+
           <div className="flex gap-3">
             <button
               onClick={onClose}
@@ -686,6 +712,223 @@ export function DeleteItemSheet({ item, onClose, onConfirm }) {
             </button>
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* ======================= DELETED PARTS (and Undo) =======================
+   Every part ever deleted, newest first - however long ago. Each one was filed with a
+   complete copy before it was removed (see api.deleteItem), so Undo puts it back exactly
+   as it was: code, details, photos, price and the quantity it had. A part that has been
+   put back stays on this list, marked as restored, so the history is complete.
+
+   `onRestore(id)` must throw when it fails; the failure is shown on that row. */
+export function DeletedPartsSheet({ onClose, onRestore }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");          // all | deleted | restored
+  const [picked, setPicked] = useState(() => new Set());
+  const [busy, setBusy] = useState(false);
+  const [rowErr, setRowErr] = useState({});             // id -> message
+  const [note, setNote] = useState("");
+  const [shown, setShown] = useState(100);
+
+  const load = async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    setErr("");
+    try {
+      setRows(await api.fetchDeletedParts());
+    } catch (e) {
+      setErr(e.message || "Couldn't load the deleted parts.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, []);
+
+  const waiting = rows.filter((r) => !r.restoredAt);
+  const back = rows.filter((r) => r.restoredAt);
+
+  const list = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (filter === "deleted" && r.restoredAt) return false;
+      if (filter === "restored" && !r.restoredAt) return false;
+      if (!q) return true;
+      return [r.code, r.name, r.deletedBy, r.takenBy, r.reason, api.disposalLabel(r.disposal)]
+        .some((v) => String(v || "").toLowerCase().includes(q));
+    });
+  }, [rows, query, filter]);
+  const visible = list.slice(0, shown);
+  const selectable = list.filter((r) => !r.restoredAt);
+
+  const toggle = (id) =>
+    setPicked((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+
+  const restore = async (ids) => {
+    if (!ids.length || busy || !onRestore) return;
+    setBusy(true);
+    setNote("");
+    setRowErr({});
+    let ok = 0;
+    const errs = {};
+    for (const id of ids) {
+      try { await onRestore(id); ok++; }
+      catch (e) { errs[id] = e.message || "Couldn't put that one back."; }
+    }
+    setRowErr(errs);
+    setPicked(new Set());
+    if (ok) setNote(`${ok} part${ok !== 1 ? "s" : ""} put back on the stock list.`);
+    await load(true);
+    setBusy(false);
+  };
+
+  const chip = (id, label) => (
+    <button
+      key={id}
+      onClick={() => { setFilter(id); setShown(100); }}
+      className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap border ${
+        filter === id ? "bg-[#2563EB] text-[#F3F5F8] border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"
+      }`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
+      <div
+        className="w-full sm:max-w-lg bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl bp-pop max-h-[92vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="p-4 border-b border-[#DEE3E9] flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[#2563EB] text-[11px] font-bold tracking-[0.2em] uppercase mb-1">Inventory</div>
+            <div className="font-bold text-[#1B2430] text-lg uppercase tracking-wide">Deleted parts</div>
+            <div className="text-[11px] text-[#5A6472] mt-0.5">
+              {rows.length} ever deleted · {waiting.length} can be put back · {back.length} put back already
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1.5 text-[#5A6472]" aria-label="Close"><X size={18} /></button>
+        </div>
+
+        <div className="p-4 pb-2 space-y-3">
+          <SearchBox value={query} onChange={(v) => { setQuery(v); setShown(100); }} placeholder="Code, name, or who deleted it…" />
+          <div className="flex gap-2 overflow-x-auto">
+            {chip("all", `All (${rows.length})`)}
+            {chip("deleted", `Deleted (${waiting.length})`)}
+            {chip("restored", `Put back (${back.length})`)}
+            {onRestore && selectable.length > 0 && (
+              <button
+                onClick={() => setPicked(picked.size === selectable.length ? new Set() : new Set(selectable.map((r) => r.id)))}
+                className="ml-auto shrink-0 px-3 py-1.5 rounded-md text-xs font-bold border border-[#DEE3E9] text-[#2563EB]"
+              >
+                {picked.size === selectable.length ? "Clear" : "Select all"}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="px-4 pb-4 overflow-y-auto flex-1 space-y-2">
+          {note && (
+            <div className="bg-[#E7F6F0] border border-[#15926A] text-[#0F6B4D] rounded-md p-2.5 text-xs flex items-start gap-2">
+              <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> {note}
+            </div>
+          )}
+          {loading && <div className="text-[#5A6472] text-sm py-8 text-center">Loading…</div>}
+          {err && (
+            <div className="bg-[#FBEAE8] border border-[#DC3B2E] text-[#DC3B2E] rounded-md p-3 text-sm flex items-start gap-2">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" /> {err}
+            </div>
+          )}
+          {!loading && !err && list.length === 0 && (
+            <div className="text-[#5A6472] text-sm py-8 text-center italic">
+              {rows.length === 0
+                ? "Nothing has been deleted yet. Parts deleted from now on will be listed here."
+                : "No deleted part matches that."}
+            </div>
+          )}
+
+          {visible.map((r) => (
+            <div
+              key={r.id}
+              className={`border rounded-md p-3 ${r.restoredAt ? "border-[#15926A55] bg-[#E7F6F055]" : "border-[#DEE3E9] bg-white"}`}
+            >
+              <div className="flex items-start gap-3">
+                {onRestore && !r.restoredAt && (
+                  <button onClick={() => toggle(r.id)} className="mt-0.5 shrink-0" aria-label={picked.has(r.id) ? "Unselect" : "Select"}>
+                    {picked.has(r.id)
+                      ? <CheckSquare size={18} className="text-[#2563EB]" />
+                      : <Square size={18} className="text-[#5A6472]" />}
+                  </button>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono text-[11px] text-[#2563EB]">{r.code}</div>
+                  <div className="font-semibold text-[#1B2430] text-sm leading-snug">{r.name || r.code}</div>
+                  <div className="text-[11px] text-[#5A6472] mt-0.5">
+                    {r.qty} in stock when deleted · deleted {fmtDateTime(r.deletedAt)}
+                    {r.deletedBy ? ` by ${r.deletedBy}` : ""}
+                  </div>
+                  {(r.disposal || r.takenBy || r.reason) && (
+                    <div className="text-[11px] text-[#5A6472] mt-0.5">
+                      {r.disposal ? api.disposalLabel(r.disposal) : ""}
+                      {r.takenBy ? `${r.disposal ? ": " : ""}${r.takenBy}` : ""}
+                      {r.reason ? ` · ${r.reason}` : ""}
+                    </div>
+                  )}
+                  {r.restoredAt && (
+                    <div className="text-[11px] font-semibold text-[#0F6B4D] mt-1">
+                      Put back {fmtDateTime(r.restoredAt)}{r.restoredBy ? ` by ${r.restoredBy}` : ""}
+                    </div>
+                  )}
+                  {rowErr[r.id] && (
+                    <div className="mt-1.5 text-[11px] text-[#DC3B2E] flex items-start gap-1.5">
+                      <AlertTriangle size={12} className="mt-0.5 shrink-0" /> {rowErr[r.id]}
+                    </div>
+                  )}
+                </div>
+                {onRestore && !r.restoredAt && (
+                  <button
+                    onClick={() => restore([r.id])}
+                    disabled={busy}
+                    className="shrink-0 flex items-center gap-1.5 border border-[#15926A] text-[#0F6B4D] rounded-md px-3 py-2 text-[11px] font-bold uppercase tracking-wide disabled:opacity-50"
+                  >
+                    <RotateCcw size={13} /> Undo
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {list.length > shown && (
+            <button
+              onClick={() => setShown((n) => n + 100)}
+              className="w-full border border-[#DEE3E9] rounded-md py-2.5 text-sm font-semibold text-[#2563EB]"
+            >
+              Show more ({list.length - shown} more)
+            </button>
+          )}
+        </div>
+
+        {onRestore && picked.size > 0 && (
+          <div className="p-3 border-t border-[#DEE3E9]">
+            <button
+              onClick={() => restore([...picked])}
+              disabled={busy}
+              className="w-full bg-[#15926A] text-white font-bold uppercase tracking-wide rounded-md py-3 flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              {busy ? <Loader2 size={16} className="animate-spin" /> : <RotateCcw size={16} />}
+              {busy ? "Putting back…" : `Put back ${picked.size} selected`}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1028,12 +1271,17 @@ function SearchResultRow({ item, categories, onDelete, onHold }) {
 }
 
 /* ======================= INVENTORY ======================= */
-export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdit = false, onBulkDelete, onBulkAddStock, screen = null }) {
+export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdit = false, onBulkDelete, onBulkAddStock, onRestoreDeleted, screen = null }) {
+  // The list of everything ever deleted, with Undo (see DeletedPartsSheet).
+  const [showDeleted, setShowDeleted] = useState(false);
   // Two-level view: pick a category first, then see that section's list.
   const [openCat, setOpenCat] = useState(null);
   // Multi-select mode: a Set of selected item codes within the open section.
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
+  /* "Find duplicates": the section narrowed to parts that look like copies of
+     another part, with the later copies already ticked. See lib/duplicates.js. */
+  const [dupMode, setDupMode] = useState(false);
   // The part being removed, or a list of them — the sheet asks where the
   // stock went before anything is deleted.
   const [removing, setRemoving] = useState(null);
@@ -1091,7 +1339,7 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
     list.filter(isLowStock).length;
 
   // Leaving a section (or toggling select off) always clears the selection.
-  const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
+  const exitSelect = () => { setSelectMode(false); setSelected(new Set()); setDupMode(false); };
   const openSection = (key) => { setOpenCat(key); exitSelect(); setFind(""); setShown(60); };
   const toggle = (code) =>
     setSelected((prev) => {
@@ -1106,15 +1354,32 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
     const fullList = grouped[openCat] || [];
     const needle = find.trim().toLowerCase();
     const words = needle ? needle.split(/\s+/) : [];
+    const dupGroups = findDuplicateGroups(fullList);
+    const dupExtras = dupGroups.reduce((n, g) => n + g.extras.length, 0);
+    const keepCodes = new Set(dupGroups.map((g) => g.keep.code));
+    const baseList = dupMode ? dupGroups.flatMap((g) => g.all) : fullList;
     const list = words.length
-      ? fullList.filter((it) => {
+      ? baseList.filter((it) => {
           const hay = [it.code, it.name, it.brand, it.model, it.series, it.side, it.variant,
             it.color, it.condition, it.location, it.supplier, it.yearFrom, it.yearTo]
             .filter((v) => v != null && v !== "").join(" ").toLowerCase();
           return words.every((w) => hay.includes(w));
         })
-      : fullList;
+      : baseList;
     const visible = list.slice(0, shown);
+    const dupTag = (it) =>
+      !dupMode ? null : keepCodes.has(it.code) ? (
+        <span className="absolute top-1 right-1 z-10 text-[9px] font-bold tracking-wide rounded px-1.5 py-0.5 bg-[#15926A] text-white">KEEP</span>
+      ) : (
+        <span className="absolute top-1 right-1 z-10 text-[9px] font-bold tracking-wide rounded px-1.5 py-0.5 bg-[#DC3B2E] text-white">COPY</span>
+      );
+    const startDupMode = () => {
+      setDupMode(true);
+      setSelectMode(true);
+      setShown(60);
+      setFind("");
+      setSelected(new Set(dupGroups.flatMap((g) => g.extras.map((x) => x.code))));
+    };
     const allSelected = list.length > 0 && list.every((it) => selected.has(it.code));
     const selCount = selected.size;
     const canBulk = onBulkDelete || onBulkAddStock;
@@ -1131,6 +1396,10 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
           qty: chosen.reduce((s, it) => s + Number(it.qty || 0), 0),
         },
         codes: chosen.map((it) => it.code),
+        // Removing copies from Find duplicates: the reason is already known.
+        preset: dupMode
+          ? { disposal: "duplicate", takenBy: [...keepCodes].slice(0, 3).join(", ") + (keepCodes.size > 3 ? "…" : "") }
+          : null,
       });
     };
     const bulkAdd = () => {
@@ -1157,6 +1426,11 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
           >
             <ArrowLeft size={16} /> All categories
           </button>
+          {onBulkDelete && !selectMode && dupGroups.length > 0 && (
+            <button onClick={startDupMode} className="flex items-center gap-1 text-[#B45309] font-semibold text-sm hover:underline">
+              <AlertTriangle size={15} /> Find duplicates ({dupExtras})
+            </button>
+          )}
           {canBulk && list.length > 0 && (
             selectMode ? (
               <button onClick={exitSelect} className="text-[#5A6472] font-semibold text-sm hover:underline">
@@ -1202,6 +1476,21 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
           </div>
         )}
 
+        {dupMode && (
+          <div className="mb-3 border border-[#E0A400] bg-[#E0A40012] rounded-md p-3 text-xs text-[#5A6472] leading-relaxed">
+            <span className="font-semibold text-[#1B2430]">
+              {dupExtras} cop{dupExtras === 1 ? "y" : "ies"} found in {dupGroups.length} group{dupGroups.length !== 1 ? "s" : ""}.
+            </span>{" "}
+            Only parts identical in every detail — car, years, side, condition, colour, quantity,
+            price and shelf — are shown together. The same part in a different quantity is real
+            stock and is not listed here. The oldest of each is marked <span className="font-bold text-[#15926A]">KEEP</span>;
+            the later ones are marked <span className="font-bold text-[#DC3B2E]">COPY</span> and are
+            already ticked. Untick any you want to keep, then press Remove. Quantities on a copy are
+            not added to the one you keep — add them there first if they are real stock. Removed parts
+            can be put back from Deleted parts.
+          </div>
+        )}
+
         {/* A section with no name behind it. The parts are fine — it's the
             section list that's missing an entry, and saying so beats leaving
             somebody to wonder what "Section BTL" is. */}
@@ -1240,9 +1529,10 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
                   <button
                     key={it.code}
                     onClick={() => toggle(it.code)}
-                    className={`text-left rounded-md transition-colors pointer-events-auto ${on ? "ring-2 ring-[#2563EB] bg-[#2563EB0A]" : ""}`}
+                    className={`relative text-left rounded-md transition-colors pointer-events-auto ${on ? "ring-2 ring-[#2563EB] bg-[#2563EB0A]" : ""}`}
                   >
                     <span className="pointer-events-none block h-full">{card}</span>
+                    {dupTag(it)}
                   </button>
                 );
               }
@@ -1275,7 +1565,7 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
                 <button
                   key={it.code}
                   onClick={() => toggle(it.code)}
-                  className={`w-full text-left flex items-center gap-2 rounded-md transition-colors ${on ? "ring-2 ring-[#2563EB] bg-[#2563EB0A]" : ""}`}
+                  className={`relative w-full text-left flex items-center gap-2 rounded-md transition-colors ${on ? "ring-2 ring-[#2563EB] bg-[#2563EB0A]" : ""}`}
                 >
                   <span className="pl-1 text-[#2563EB] shrink-0">
                     {on ? <CheckSquare size={20} /> : <Square size={20} className="text-[#5A6472]" />}
@@ -1283,6 +1573,7 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
                   <span className="flex-1 min-w-0 pointer-events-none">
                     <ItemCard item={it} categories={categories} />
                   </span>
+                  {dupTag(it)}
                 </button>
               );
             }
@@ -1335,6 +1626,7 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
         {removing && (
           <DeleteItemSheet
             item={removing.item}
+            preset={removing.preset}
             onClose={() => setRemoving(null)}
             onConfirm={async (info) => {
               if (removing.codes.length > 1) {
@@ -1356,6 +1648,14 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
       <SectionTitle
         eyebrow={screen?.eyebrow || "Tap a section to view its parts"}
         title={screen?.name || "Inventory"}
+        right={onRestoreDeleted && (
+          <button
+            onClick={() => setShowDeleted(true)}
+            className="flex items-center gap-1.5 border border-[#DEE3E9] text-[#2563EB] rounded-md px-3 py-2 text-xs font-bold uppercase tracking-wide hover:border-[#2563EB]"
+          >
+            <RotateCcw size={13} /> Deleted parts
+          </button>
+        )}
       />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {sections.map((cat) => {
@@ -1412,6 +1712,10 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
         total. One part can be several pieces — eight headlights of the same kind are one
         part and eight pieces — so these two figures are meant to differ.
       </div>
+
+      {showDeleted && (
+        <DeletedPartsSheet onClose={() => setShowDeleted(false)} onRestore={onRestoreDeleted} />
+      )}
     </div>
   );
 }
@@ -1530,10 +1834,7 @@ export function LowStockTab({ items, categories, onOpenLedger }) {
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to open the printable list."); return; }
-    w.document.write(html);
-    w.document.close();
+    openDocument(html);
   };
 
   return (
@@ -1783,8 +2084,20 @@ export function PrintStockTab({ items, categories }) {
      this list leaves the building, and a page with the shop's mark on it is
      harder to pass off as somebody else's. */
   const [stampOn, setStampOn] = useState(true);
+  /* One row per car, the sides across the page, instead of one row per part.
+     On by default: it is the biggest single saving of paper, because a pair is
+     one row instead of two and the make, model and years are printed once. */
+  const [compact, setCompact] = useState(true);
 
-  const rowCount = filtered.length;
+  /* The folded rows, worked out once and used for the page estimate, so the screen
+     cannot promise fewer sheets than get printed. */
+  const compactBlocks = useMemo(
+    () => printBlocks.map((b) => ({ b, ...compactBlock(b.rows) })),
+    [printBlocks]
+  );
+  const rowCount = compact
+    ? compactBlocks.reduce((n, x) => n + x.rows.length, 0)
+    : filtered.length;
   const blockCount = printBlocks.length;
   const wanted = Math.max(1, Math.min(200, Math.floor(Number(targetPages) || 1)));
   // null when even the tightest look cannot do it — said out loud, not hidden.
@@ -1886,14 +2199,53 @@ export function PrintStockTab({ items, categories }) {
         })
         .join("")}</div>`;
 
+    /* The folded table: one row per car, a column for each side, the codes'
+       serials in the cells. Used instead of the one-row-per-part table unless the
+       two-column look has been chosen, which is its own way of saving paper. */
+    const compactFor = ({ cols, rows }) => {
+      const cell = (serials) =>
+        serials && serials.length
+          ? `<td class="c ok">&#10003; <span class="sn">${escapeHtml(serials.join(", "))}</span></td>`
+          : `<td class="c no">&mdash;</td>`;
+      const hasNone = rows.some((r) => r.none.length);
+      const hasDetail = rows.some((r) => r.detail);
+      const hasShelf = rows.some((r) => r.shelf);
+      const showHeld = hasNone || !cols.length;
+      return `<table>
+          <thead><tr>
+            <th>Item</th><th>Years</th>${hasDetail ? "<th>Details</th>" : ""}
+            ${cols.map((c) => `<th class="c">${escapeHtml(c)}</th>`).join("")}
+            ${showHeld ? '<th class="c">Held</th>' : ""}
+            ${hasShelf ? "<th>Shelf</th>" : ""}
+          </tr></thead>
+          <tbody>${rows
+            .map(
+              (r) => `<tr>
+              <td>${escapeHtml(r.name)}</td>
+              <td class="nw">${escapeHtml(r.years)}</td>
+              ${hasDetail ? `<td>${escapeHtml(r.detail)}</td>` : ""}
+              ${cols.map((c) => cell(r.cells[c])).join("")}
+              ${showHeld ? cell(r.none) : ""}
+              ${hasShelf ? `<td class="nw">${escapeHtml(r.shelf)}</td>` : ""}
+            </tr>`
+            )
+            .join("")}</tbody>
+        </table>`;
+    };
+
     const stacked = isStacked(density);
+    const useCompact = compact && !stacked;
     const sections = printBlocks
       .map(
         (b) => `<div class="sec">
             <div class="sech">${escapeHtml(b.head)} <span class="sechn">${b.rows.length} item(s) · Shelf ${escapeHtml(
           b.cat.shelf || "—"
         )}</span></div>
-            ${stacked ? stackFor(b.rows, b.cat.key) : tableFor(b.rows, b.cat.key)}
+            ${stacked
+              ? stackFor(b.rows, b.cat.key)
+              : useCompact
+              ? compactFor(compactBlock(b.rows))
+              : tableFor(b.rows, b.cat.key)}
           </div>`
       )
       .join("");
@@ -1931,6 +2283,10 @@ export function PrintStockTab({ items, categories }) {
   .sec { margin-top:14px; break-inside:auto; }
   .sech { font-weight:800; text-transform:uppercase; letter-spacing:1px; background:${shopAccent()}; color:#fff; border-radius:4px; }
   .sechn { font-weight:600; text-transform:none; letter-spacing:0; opacity:.85; margin-left:8px; }
+  td.nw { white-space:nowrap; }
+  td.ok { color:#15926A; font-weight:700; }
+  td.no { color:#9AA4B1; }
+  .sn { font-family: ui-monospace, monospace; font-weight:600; color:${shopAccent()}; font-size:.92em; }
   th.c, td.c { text-align:center; } th.r, td.r { text-align:right; }
   td.mono { font-family: ui-monospace, monospace; color:${shopAccent()}; white-space:nowrap; }
   .empty { color:#5A6472; padding:40px; text-align:center; }
@@ -1968,10 +2324,7 @@ ${stampOn ? watermarkHtml(stamp, WATERMARKS_PER_PAGE) : ""}
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
 
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to open the PDF."); return; }
-    w.document.write(html);
-    w.document.close();
+    openDocument(html);
   };
 
   const dateTabs = [
@@ -2155,6 +2508,29 @@ ${stampOn ? watermarkHtml(stamp, WATERMARKS_PER_PAGE) : ""}
         <p className="text-xs text-[#5A6472] mt-2 leading-relaxed">
           {density.note}
         </p>
+      </Field>
+
+      <Field label="Table layout">
+        <button
+          onClick={() => setCompact((v) => !v)}
+          className={`w-full text-left px-3 py-2.5 rounded-md border flex items-center gap-2.5 text-sm ${
+            compact ? "bg-[#2563EB0A] border-[#2563EB]" : "bg-[#FFFFFF] border-[#DEE3E9]"
+          }`}
+        >
+          <span className={compact ? "text-[#2563EB]" : "text-[#5A6472]"}>
+            {compact ? <CheckSquare size={17} /> : <Square size={17} />}
+          </span>
+          <span className="flex-1 min-w-0">
+            <span className={`block ${compact ? "font-semibold text-[#1B2430]" : "text-[#5A6472]"}`}>
+              Compact table — one row per car
+            </span>
+            <span className="block text-[11px] text-[#5A6472] leading-snug">
+              Left and Right (or the four door positions) sit side by side on one row, and the
+              make, model and years are printed once. Every part and its code is still listed, and a
+              side the shop has none of shows a dash. Uses far fewer sheets.
+            </span>
+          </span>
+        </button>
       </Field>
 
       <Field label="Stamp">
@@ -3502,7 +3878,7 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
     );
   };
 
-  const submit = () => {
+  const submit = async () => {
     // Only need something to identify the part — brand or model. Everything
     // else (price, quantity, year, colour…) is optional and can be filled later.
     if (!brand.trim() && !model.trim()) {
@@ -3522,7 +3898,7 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
     setErr("");
     const catLabel = categories.find((c) => c.key === cat)?.label || "";
     const nameParts = [brand.trim(), model.trim()].filter(Boolean).join(" ");
-    onAdd({
+    const build = (theSide) => ({
       cat,
       brand: brand.trim(),
       model: model.trim(),
@@ -3532,7 +3908,7 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
       yearFrom: Number(yearFrom) || null,
       yearTo: Number(yearTo) || Number(yearFrom) || null,
       condition,
-      side,
+      side: theSide,
       color: color.trim(),
       name:
         `${catLabel}${nameParts ? " — " + nameParts : ""}${
@@ -3553,6 +3929,14 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
       images,
       status: "Active",
     });
+    /* A pair is two parts: Left and Right, each with its own code and count, so
+       one can be sold while the other stays on the shelf with its side on it. */
+    if (canSplitPair(cat, side)) {
+      await onAdd(build("Left"));
+      await onAdd(build("Right"));
+    } else {
+      await onAdd(build(side));
+    }
     // reset
     setBrand(""); setModel(""); setSeries(""); setYearFrom(""); setYearTo("");
     setColor(""); setPrice(""); setQty(""); setNotes(""); setImages([]);
@@ -3644,7 +4028,7 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
           <Field label="Side">
             <select value={side} onChange={(e) => setSide(e.target.value)} className={inputCls}>
               {sidesFor(cat, side).map((s) => (
-                <option key={s} value={s}>{s}</option>
+                <option key={s} value={s}>{s === "Pair" && canSplitPair(cat, "Pair") ? "Pair — saves Left + Right as 2 parts" : s}</option>
               ))}
             </select>
           </Field>
@@ -3772,8 +4156,32 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
      instead. Ticking is by row id and not by position: a row can be dropped while
      rows are ticked, and the ticks have to stay on the right lines. */
   const [picked, setPicked] = useState(() => new Set());
+  /* WHERE THE LIST GOES, chosen before anything is pasted. "" = let each line
+     (or a heading inside the list) say. `forceDest` puts every line there, even
+     ones that name another section. */
+  const [dest, setDest] = useState("");
+  const [forceDest, setForceDest] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [done, setDone] = useState(null); // { added, failed }
+  const [done, setDone] = useState(null); // { added, failed, codes }
+  /* "Saved by mistake?" — one tap takes back the list that was just saved. Two taps
+     really: the second asks "are you sure", because it removes a whole list. */
+  const [confirmUndo, setConfirmUndo] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const undoList = async () => {
+    const codes = done?.codes || [];
+    if (!codes.length) return;
+    setUndoing(true);
+    try {
+      const { gone } = await api.deleteItemsBulk(codes, user, { disposal: "duplicate", takenBy: "List saved by mistake" });
+      await onChanged?.();
+      setDone({ ...done, codes: [], removed: gone?.length ?? codes.length });
+    } catch (e) {
+      setDone({ ...done, undoError: e?.message || String(e) });
+    } finally {
+      setUndoing(false);
+      setConfirmUndo(false);
+    }
+  };
   /* ---- uploading a document ----
      `docNote` is what the reader made of the file, said in words: how many lines,
      which columns it used, which it left alone, and anything it had to leave out.
@@ -3845,7 +4253,8 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
     try { micRef.current?.stop(); } catch { /* already gone */ }
     // The shop's own sections are passed in, so "boot light - Toyota Premio"
     // files itself instead of coming back asking which category it is.
-    const parsed = parsePartsList(text, categories);
+    let parsed = parsePartsList(text, categories, dest);
+    if (dest && forceDest) parsed = parsed.flatMap((r) => settle({ ...r, cat: dest, catAsk: "" }));
     setRows(parsed);
     setOpenId(null);
     setPicked(new Set());
@@ -3866,8 +4275,11 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
     return { ...row, missing: miss };
   };
 
+  /* A row whose side becomes "Pair" turns into two rows, Left and Right: a pair
+     is two parts, and one of them can be sold while the other stays. */
+  const settle = (r) => splitPairRow(recount(r));
   const patch = (id, changes) =>
-    setRows((prev) => prev.map((r) => (r.id === id ? recount({ ...r, ...changes }) : r)));
+    setRows((prev) => prev.flatMap((r) => (r.id === id ? settle({ ...r, ...changes }) : [r])));
 
   /* The same change to a batch of rows, in one pass. Fifty calls to patch() would
      each rebuild the whole list off the previous one, and a section put on forty
@@ -3875,7 +4287,7 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
   const patchMany = (ids, changes) => {
     const set = ids instanceof Set ? ids : new Set(ids);
     if (!set.size) return;
-    setRows((prev) => prev.map((r) => (set.has(r.id) ? recount({ ...r, ...changes }) : r)));
+    setRows((prev) => prev.flatMap((r) => (set.has(r.id) ? settle({ ...r, ...changes }) : [r])));
   };
 
   /* A dropped row must lose its tick as well, or "the 3 ticked" counts a line
@@ -3908,6 +4320,27 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
   );
   const itemFor = (r) => plans.get(r.id) || rowToNewItem(r, categories);
 
+  /* The same part written more than once is NOT a mistake here: each line is one
+     more piece of it, and the pieces add up. So this does not warn and does not
+     drop anything on its own. It only counts how many lines read the same, so the
+     checking screen can say "3 pieces of this" and so somebody who really did type a
+     line twice can find it and drop it on purpose. */
+  const sameGroups = useMemo(() => {
+    const map = new Map();
+    for (const r of rows || []) {
+      if (!r.brand && !r.model) continue;
+      const k = dupKey({ ...r, qty: 0, price: 0, location: "", supplier: "" });
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(r);
+    }
+    return [...map.values()].filter((g) => g.length > 1);
+  }, [rows]);
+  const repeatIds = useMemo(() => new Set(sameGroups.flatMap((g) => g.slice(1).map((r) => r.id))), [sameGroups]);
+  const dropRepeats = () => {
+    setRows((prev) => prev.filter((r) => !repeatIds.has(r.id)));
+    setPicked((prev) => new Set([...prev].filter((id) => !repeatIds.has(id))));
+  };
+
   /* Parts and pieces are two different counts and both get said, because neither
      one on its own is the truth. A line that says x3 is ONE part with THREE
      pieces on it: "50 parts" alone hides nine pieces that went onto the shelf,
@@ -3923,7 +4356,8 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
        kind of line left for it to be split into. */
     const res = await onAddMany(ready.map(itemFor));
     setSaving(false);
-    setDone({ added: res.added, pieces, failed: res.failed, firstError: res.firstError });
+    setDone({ added: res.added, pieces, failed: res.failed, firstError: res.firstError, codes: res.codes || [] });
+    setConfirmUndo(false);
     // Keep only the rows that still need attention, so the screen shows
     // exactly what is left to do.
     setRows(needsWork);
@@ -3936,6 +4370,18 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
     return (
       <div className="bp-fade-up">
         <SectionTitle eyebrow={screen?.eyebrow || "Bulk entry"} title={screen?.name || "Add a List of Parts"} />
+
+        {/* FIRST, before anything is pasted: where the list goes. */}
+        <ListDestination
+          categories={categories}
+          dest={dest}
+          setDest={setDest}
+          forceDest={forceDest}
+          setForceDest={setForceDest}
+          admin={admin}
+          user={user}
+          onChanged={onChanged}
+        />
 
         <div className="text-[#5A6472] text-xs mb-4 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3 leading-relaxed">
           Write or paste the parts the way you normally say them — one per line,{" "}
@@ -3973,10 +4419,11 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
           </div>
           <div className="mt-2">
             <span className="font-semibold text-[#1B2430]">Every line is saved as its own part</span>,
-            written the way you wrote it. Two lines that read the same are two parts with two codes —
-            nothing is folded together, and nothing is checked against what is already on the shelf.
-            This list is this shop's list only. To put more pieces onto a part you already have, open
-            that part and use <span className="font-semibold text-[#1B2430]">Add New Stock</span>.
+            written the way you wrote it. Two lines that read the same are not duplicates — they are
+            two pieces, each with its own code, and the pieces add up. A line for a{" "}
+            <span className="font-mono">pair</span> or <span className="font-mono">left and right</span>{" "}
+            becomes two parts, Left and Right, so one can be sold while the other stays. This list
+            is this shop's list only.
           </div>
         </div>
 
@@ -4096,6 +4543,7 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
           )}
         </div>
 
+
         <Field label="Your list">
           <textarea
             value={text}
@@ -4181,6 +4629,43 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
                 {done.failed} could not be saved — {done.firstError || "please try those again"}.
               </div>
             )}
+            {done.removed > 0 && (
+              <div className="text-xs mt-1 text-[#1B2430]">
+                {done.removed} part{done.removed !== 1 ? "s" : ""} taken back out. They are kept in Inventory → Deleted parts, where Undo puts them back.
+              </div>
+            )}
+            {done.undoError && <div className="text-xs mt-1">Could not remove them: {done.undoError}</div>}
+            {canDelete && done.codes?.length > 0 && (
+              <div className="mt-2 text-[#1B2430]">
+                {!confirmUndo ? (
+                  <button
+                    onClick={() => setConfirmUndo(true)}
+                    className="text-[11px] font-bold uppercase tracking-wide rounded px-2.5 py-1.5 border border-[#DC3B2E] text-[#DC3B2E] bg-white"
+                  >
+                    Saved by mistake? Remove this list
+                  </button>
+                ) : (
+                  <div className="text-xs">
+                    Remove all {done.codes.length} part{done.codes.length !== 1 ? "s" : ""} that were just saved?
+                    <div className="flex gap-2 mt-1.5">
+                      <button
+                        onClick={undoList}
+                        disabled={undoing}
+                        className="text-[11px] font-bold uppercase tracking-wide rounded px-2.5 py-1.5 bg-[#DC3B2E] text-white disabled:opacity-50"
+                      >
+                        {undoing ? "Removing…" : "Yes, remove them"}
+                      </button>
+                      <button
+                        onClick={() => setConfirmUndo(false)}
+                        className="text-[11px] font-bold uppercase tracking-wide rounded px-2.5 py-1.5 border border-[#DEE3E9] bg-white text-[#5A6472]"
+                      >
+                        Keep them
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -4232,6 +4717,42 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
               part already on the shelf. A line that says more than one keeps that number of pieces
               on it, so check the count on each row: it is what the shelf will read. Tap a row to
               correct it, or drop it, before you save.
+            </div>
+          )}
+
+          {sameGroups.length > 0 && (
+            <div className="mb-3 border border-[#DEE3E9] bg-[#EEF2F6] rounded-md p-3 text-xs text-[#5A6472] leading-relaxed">
+              <div className="font-semibold text-[#1B2430] mb-1">
+                {sameGroups.length} part{sameGroups.length !== 1 ? "s" : ""} written more than once — the pieces add up
+              </div>
+              {sameGroups.slice(0, 4).map((g) => {
+                const r = g[0];
+                const n = g.reduce((t, x) => t + Math.max(1, Number(x.qty) || 0), 0);
+                return (
+                  <div key={r.id}>
+                    {[r.brand, r.model, r.side].filter(Boolean).join(" ")}: {g.length} lines = <span className="font-semibold text-[#1B2430]">{n} pieces</span>
+                  </div>
+                );
+              })}
+              {sameGroups.length > 4 && <div>…and {sameGroups.length - 4} more</div>}
+              <div className="mt-1">
+                Nothing is dropped for you. If one line was typed twice by mistake, tick the extra
+                ones and drop them here, before they are saved.
+              </div>
+              <div className="flex gap-2 mt-2 flex-wrap">
+                <button
+                  onClick={() => setPicked(new Set(repeatIds))}
+                  className="text-[11px] font-bold uppercase tracking-wide rounded px-2.5 py-1.5 border border-[#DEE3E9] bg-white text-[#1B2430]"
+                >
+                  Tick the extra lines
+                </button>
+                <button
+                  onClick={dropRepeats}
+                  className="text-[11px] font-bold uppercase tracking-wide rounded px-2.5 py-1.5 border border-[#DC3B2E] text-[#DC3B2E] bg-white"
+                >
+                  Drop the {repeatIds.size} extra
+                </button>
+              </div>
             </div>
           )}
 
@@ -4293,6 +4814,147 @@ export function BulkAddTab({ items, categories, sales = [], salesReady = true, o
                 : "Nothing ready to save"}
           </button>
         </>
+      )}
+    </div>
+  );
+}
+
+/* ---- WHERE DOES THIS LIST GO? ----
+   Picked before the paste, so a list of forty headlights is one choice and then
+   forty lines of cars — not forty dropdowns afterwards. A section that does not
+   exist yet can be made right here in two taps (a name, then Add): it is chosen
+   for you as soon as it exists, so the very next thing to do is paste.
+
+   Nothing is saved from here. The choice only decides what the reader files
+   un-named lines under; every line is still shown for checking first. */
+function ListDestination({ categories, dest, setDest, forceDest, setForceDest, admin, user, onChanged }) {
+  const [making, setMaking] = useState(false);
+  const [name, setName] = useState("");
+  const [inside, setInside] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const taken = categories.map((c) => c.key);
+  const key = suggestCategoryKey(name, taken);
+  const chosen = categories.find((c) => c.key === dest);
+
+  const make = async () => {
+    const label = name.trim();
+    if (!label) { setErr("Give the section a name."); return; }
+    if (key.length !== 3) { setErr("No three-letter code left for that name — try another wording."); return; }
+    setBusy(true); setErr("");
+    try {
+      await api.addPartCategory(
+        { key, label, shelf: suggestShelf(categories), color: CATEGORY_COLORS[categories.length % CATEGORY_COLORS.length], parent: inside || null },
+        user
+      );
+      setDest(key);
+      setMaking(false); setName(""); setInside("");
+      await onChanged?.();
+    } catch (e) {
+      setErr(e.message || String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mb-4 bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3">
+      <div className="text-xs font-bold uppercase tracking-wide text-[#5A6472] mb-2">
+        Step 1 — where does this list go?
+      </div>
+
+      <select
+        value={dest}
+        onChange={(e) => setDest(e.target.value)}
+        className={inputCls}
+      >
+        <option value="">Let the list say (each line, or a heading)</option>
+        <CategoryOptions categories={categories} shelf />
+      </select>
+
+      {chosen ? (
+        <div className="mt-2 text-[11px] text-[#5A6472] leading-relaxed">
+          Lines that name no section go into{" "}
+          <span className="font-semibold text-[#1B2430]">{categoryPath(categories, chosen.key)}</span> — so
+          you only write the cars. A heading inside the list (like{" "}
+          <span className="font-mono">FRONT BUMPERS:</span>) still takes over from that line.
+          <label className="flex items-center gap-2 mt-2 text-[#1B2430] font-semibold cursor-pointer">
+            <input type="checkbox" checked={forceDest} onChange={(e) => setForceDest(e.target.checked)} />
+            Put every line here, even ones that name another section
+          </label>
+        </div>
+      ) : (
+        <div className="mt-2 text-[11px] text-[#5A6472]">
+          Pick a section and every line you paste is filed there. Leave it as is to write the
+          section inside the list instead.
+        </div>
+      )}
+
+      {admin && !making && (
+        <button
+          onClick={() => { setMaking(true); setErr(""); }}
+          className="mt-3 w-full text-xs text-[#2563EB] font-bold uppercase tracking-wide border border-[#2563EB] rounded-md py-2.5 flex items-center justify-center gap-1.5"
+        >
+          <Plus size={14} /> Create a new section for this list
+        </button>
+      )}
+      {!admin && (
+        <div className="mt-2 text-[11px] text-[#5A6472]">
+          The section you need is not there? Only an admin can create a new one — ask them, then
+          it will appear in this box.
+        </div>
+      )}
+
+      {making && (
+        <div className="mt-3 border-t border-[#DEE3E9] pt-3">
+          <div className="flex gap-2 items-end flex-wrap">
+            <div className="flex-1 min-w-[10rem]">
+              <label className="block text-[11px] font-bold uppercase tracking-wide text-[#5A6472] mb-1">
+                Section name
+              </label>
+              <input
+                value={name}
+                onChange={(e) => { setName(e.target.value); setErr(""); }}
+                onKeyDown={(e) => { if (e.key === "Enter") make(); }}
+                placeholder="Main Switches"
+                className={inputCls}
+                autoFocus
+              />
+            </div>
+            <button
+              onClick={make}
+              disabled={busy || !name.trim()}
+              className="text-[11px] font-bold uppercase tracking-wide rounded px-3 py-2.5 bg-[#2563EB] text-[#F3F5F8] flex items-center gap-1 disabled:opacity-40"
+            >
+              {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}
+              {busy ? "Making…" : "Add"}
+            </button>
+            <button
+              onClick={() => { setMaking(false); setErr(""); }}
+              className="text-[11px] font-bold uppercase tracking-wide rounded px-3 py-2.5 border border-[#DEE3E9] text-[#5A6472]"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="mt-2 flex items-center gap-2 flex-wrap text-[11px] text-[#5A6472]">
+            <span>Inside</span>
+            <select value={inside} onChange={(e) => setInside(e.target.value)} className={inputCls + " !w-auto !py-1.5 text-xs"}>
+              <option value="">Its own section</option>
+              {topLevel(categories).map((p) => (
+                <option key={p.key} value={p.key}>{p.label} ({p.key})</option>
+              ))}
+            </select>
+            {name.trim() && key && (
+              <span>Code <span className="font-mono text-[#2563EB]">{key}-…</span> (cannot be changed later)</span>
+            )}
+          </div>
+          {err && (
+            <div className="text-[11px] text-[#DC3B2E] mt-2 flex items-start gap-1.5">
+              <AlertTriangle size={12} className="mt-0.5 shrink-0" /> {err}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
@@ -5401,6 +6063,7 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
   const [changesId, setChangesId] = useState(null);   // the sale whose change record is open
   const [collecting, setCollecting] = useState(null);   // { id, mark } — the sale whose collection box is open
   const [onlyPending, setOnlyPending] = useState(false);   // show only goods still to be collected
+  const [deletingId, setDeletingId] = useState(null);   // the sale whose "delete it?" box is open (admin)
   /* One clock reading per load, shared by the window maths and the labels, so
      the chips, the list and the printed heading all mean the same "today". */
   const [now, setNow] = useState(() => Date.now());
@@ -5474,6 +6137,25 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
       load();
     } catch (e) {
       setRowErr((m) => ({ ...m, [s.id]: e.message || "Couldn't record that return." }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /* Deleting a sale, returned or not. Admin only (the database checks that too). The sale
+     leaves the list and the reports; a copy is kept in deleted_sales. Stock is untouched. */
+  const deleteRow = async (s) => {
+    if (busyId) return;
+    setBusyId(s.id);
+    setRowErr((m) => ({ ...m, [s.id]: "" }));
+    try {
+      await api.deleteSale(s.id, user || "");
+      setRows((list) => list.filter((r) => r.id !== s.id));
+      setDeletingId(null);
+      onChanged?.();
+      load();
+    } catch (e) {
+      setRowErr((m) => ({ ...m, [s.id]: e.message || "Couldn't delete that sale." }));
     } finally {
       setBusyId(null);
     }
@@ -5699,6 +6381,46 @@ function SalesHistory({ user = "", admin = false, onChanged }) {
                   ? <><Loader2 size={13} className="animate-spin" /> Putting it back…</>
                   : <><RotateCcw size={13} /> Returned</>}
               </button>
+            )}
+
+            {/* Delete — admin only, and allowed on ANY sale, including one already marked
+                returned. Asks once, in the row, because it cannot be put back from here. */}
+            {admin && deletingId !== s.id && (
+              <button
+                onClick={() => setDeletingId(s.id)}
+                className="mt-2 w-full flex items-center justify-center gap-1.5 border border-[#DEE3E9] rounded-md py-2 text-[11px] font-bold uppercase tracking-wide text-[#5A6472] hover:border-[#DC3B2E] hover:text-[#DC3B2E]"
+              >
+                <Trash2 size={13} /> Delete sale
+              </button>
+            )}
+            {admin && deletingId === s.id && (
+              <div className="mt-2 border border-[#DC3B2E66] bg-[#DC3B2E08] rounded-md p-3 space-y-2.5">
+                <div className="text-xs font-bold uppercase tracking-wide text-[#DC3B2E]">Delete this sale?</div>
+                <div className="text-[12px] text-[#1B2430] leading-relaxed">
+                  {s.name} × {s.qty} · KES {Number(s.total || 0).toLocaleString()} will leave the sales list
+                  and the reports{s.returnedAt ? " (it was already marked as returned)" : ""}. A copy is kept
+                  in the owner's records.
+                  {!s.returnedAt && " Stock is not changed — press Returned first if the goods came back."}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setDeletingId(null)}
+                    disabled={busyId === s.id}
+                    className="flex-1 border border-[#DEE3E9] rounded-md py-2.5 text-sm font-semibold text-[#5A6472] disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => deleteRow(s)}
+                    disabled={busyId === s.id}
+                    className="flex-1 bg-[#DC3B2E] text-white rounded-md py-2.5 text-sm font-bold uppercase tracking-wide disabled:opacity-50 flex items-center justify-center gap-2"
+                  >
+                    {busyId === s.id
+                      ? <><Loader2 size={14} className="animate-spin" /> Deleting…</>
+                      : <><Trash2 size={14} /> Delete sale</>}
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         ))}
@@ -6095,8 +6817,459 @@ function ManualSaleForm({ items, categories, user, onDone }) {
   );
 }
 
+/* ======================= A PART THAT DOES NOT EXIST YET - ADD IT AND SELL IT =======================
+   A customer is at the counter with a part that was never entered into the system. Type it
+   in here and sell it in the same step.
+
+   Two ways, chosen by the first switch:
+     - KEEP IT ON THE STOCK LIST (the default): the part is created for real - code, section,
+       price - and then sold through the normal sale, so the ledger, the receipts and the
+       reports all see an ordinary part. "Left on the shelf after this sale" says how many
+       are still there once this one has gone (usually none).
+     - JUST SELL IT: recorded as a sale only; nothing is added to the stock list. */
+function NewPartSaleForm({ items, categories, user, onDone }) {
+  const sections = useMemo(() => categories.filter((c) => !c.unnamed), [categories]);
+  const [name, setName] = useState("");
+  const [brand, setBrand] = useState("");
+  const [model, setModel] = useState("");
+  const [price, setPrice] = useState("");
+  const [qty, setQty] = useState("1");
+  const [keep, setKeep] = useState(true);
+  const [catKey, setCatKey] = useState("");
+  const [onShelf, setOnShelf] = useState("0");
+  const [buyer, setBuyer] = useState("");
+  const [phone, setPhone] = useState("");
+  const [paid, setPaid] = useState(true);
+  const [method, setMethod] = useState("Cash");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [done, setDone] = useState(null);
+
+  const n = Math.max(1, Math.floor(Number(qty) || 1));
+  const extra = Math.max(0, Math.floor(Number(onShelf) || 0));
+  const total = n * (Number(price) || 0);
+  const ready = name.trim() && price !== "" && Number(price) >= 0 && (!keep || catKey) && !busy;
+
+  const submit = async () => {
+    setErr("");
+    setBusy(true);
+    let savedCode = "";
+    try {
+      const cleanName = name.trim();
+      let r;
+      if (keep) {
+        const newItem = {
+          cat: catKey, brand: brand.trim(), model: model.trim(), yearFrom: null, yearTo: null,
+          condition: "", side: "", variant: "", name: cleanName, price: Number(price),
+          qty: n + extra, min: "", location: "", supplier: "",
+          notes: "Added from the Sales screen while it was being sold.", images: [], status: "Active",
+        };
+        const serial = await api.nextSerial();
+        const base = generateCode(newItem, items).replace(/-\d+$/, "");
+        const code = `${base}-${String(serial).padStart(4, "0")}`;
+        await api.insertItem({ ...newItem, code }, user);
+        savedCode = code;
+        r = await api.sellItem({
+          code, name: cleanName, qty: n, buyer, phone, paid, total, method: paid ? method : "Cash", deduct: true,
+        }, user);
+      } else {
+        r = await api.recordManualSale({
+          when: new Date(), code: "", name: cleanName, qty: n, unitPrice: Number(price),
+          buyer, phone, paid, method: paid ? method : "Cash", deduct: false,
+        }, user);
+      }
+      setDone({ name: cleanName, n, total, code: keep ? savedCode : "", queued: Boolean(r?.queued), left: extra });
+      setName(""); setBrand(""); setModel(""); setPrice(""); setQty("1"); setOnShelf("0");
+      setBuyer(""); setPhone(""); setPaid(true); setMethod("Cash");
+      onDone?.();
+    } catch (e) {
+      /* The part may exist already when it is the SALE that failed. Said plainly, so the
+         person does not add it a second time. */
+      setErr(
+        savedCode
+          ? `${savedCode} was added to the stock list, but the sale did not go through (${e.message || "unknown error"}). Find it under Record a sale to sell it.`
+          : e.message || "Couldn't save that."
+      );
+      if (savedCode) onDone?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleBtn = (on, title, sub, value) => (
+    <button
+      onClick={() => setKeep(value)}
+      className={`flex-1 rounded-md py-2.5 px-2 text-sm border text-left ${
+        on ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"
+      }`}
+    >
+      <div className="font-semibold">{title}</div>
+      <div className="text-[11px] opacity-80">{sub}</div>
+    </button>
+  );
+
+  return (
+    <div className="space-y-3">
+      <div className="text-xs text-[#5A6472] bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3 leading-relaxed">
+        For a part that is not on the system yet. Type it in, and it is added and sold in one go.
+      </div>
+
+      {done && (
+        <div className="bg-[#E7F6F0] border border-[#15926A] text-[#0F6B4D] rounded-md p-3 text-sm flex items-start gap-2">
+          <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
+          <span>
+            {done.queued ? "Saved on this phone (no signal) — it will send by itself: " : "Sold: "}
+            {done.n} × {done.name} — KES {done.total.toLocaleString()}
+            {done.code ? ` · added to the stock list as ${done.code}${done.left ? ` (${done.left} left on the shelf)` : ""}` : " · sale only, not added to stock"}.
+          </span>
+        </div>
+      )}
+
+      <Field label="Part name">
+        <input value={name} onChange={(e) => { setName(e.target.value); setDone(null); }} placeholder="e.g. Front bumper — Toyota Axio 2014" className={inputCls} />
+      </Field>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="How many are you selling?">
+          <input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} className={inputCls} inputMode="numeric" />
+        </Field>
+        <Field label="Price each (KES)">
+          <input type="number" min="0" value={price} onChange={(e) => setPrice(e.target.value)} className={inputCls} inputMode="decimal" />
+        </Field>
+      </div>
+
+      <Field label="Add it to the stock list?">
+        <div className="flex gap-3">
+          {toggleBtn(keep, "Yes, add it", "Keep it as a part", true)}
+          {toggleBtn(!keep, "Just sell it", "Sale only", false)}
+        </div>
+      </Field>
+
+      {keep && (
+        <>
+          <Field label="Which section does it belong in?">
+            <select value={catKey} onChange={(e) => setCatKey(e.target.value)} className={inputCls}>
+              <option value="">Choose a section…</option>
+              {sections.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+            </select>
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Car make (optional)">
+              <input value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="Toyota" className={inputCls} />
+            </Field>
+            <Field label="Model (optional)">
+              <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Axio" className={inputCls} />
+            </Field>
+          </div>
+          <Field label="Left on the shelf after this sale" hint="Leave at 0 if this was the only one.">
+            <input type="number" min="0" value={onShelf} onChange={(e) => setOnShelf(e.target.value)} className={inputCls} inputMode="numeric" />
+          </Field>
+        </>
+      )}
+      {!keep && (
+        <div className="text-[11px] text-[#B45309] -mt-1">
+          Recorded as a sale only — nothing is added to the stock list.
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Customer (optional)">
+          <input value={buyer} onChange={(e) => setBuyer(e.target.value)} className={inputCls} />
+        </Field>
+        <Field label="Phone (optional)">
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} inputMode="tel" />
+        </Field>
+      </div>
+
+      <div className="flex gap-2">
+        {[{ v: true, l: "Paid" }, { v: false, l: "Not paid" }].map((o) => (
+          <button key={o.l} onClick={() => setPaid(o.v)}
+            className={`flex-1 rounded-md py-2.5 font-semibold text-sm border ${paid === o.v ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+            {o.l}
+          </button>
+        ))}
+      </div>
+      {paid && (
+        <div className="flex gap-2">
+          {["Cash", "M-PESA", "Bank"].map((m) => (
+            <button key={m} onClick={() => setMethod(m)}
+              className={`flex-1 rounded-md py-2.5 font-semibold text-sm border ${method === m ? "bg-[#2563EB18] border-[#2563EB] text-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+              {m}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="text-sm text-[#5A6472]">
+        Total: <span className="text-[#2563EB] font-bold">KES {total.toLocaleString()}</span> ({n} × {(Number(price) || 0).toLocaleString()})
+      </div>
+
+      {err && (
+        <div className="bg-[#FBEAE8] border border-[#DC3B2E] text-[#DC3B2E] rounded-md p-3 text-sm flex items-start gap-2">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0" /> {err}
+        </div>
+      )}
+
+      <button onClick={submit} disabled={!ready}
+        className="w-full bg-[#2563EB] text-[#F3F5F8] font-bold uppercase tracking-wide rounded-md py-3 flex items-center justify-center gap-2 disabled:opacity-50">
+        {busy ? <><Loader2 size={16} className="animate-spin" /> Saving…</> : <><ShoppingCart size={18} /> {keep ? "Add part & sell it" : "Save sale"}</>}
+      </button>
+    </div>
+  );
+}
+
 /* ======================= SALES ======================= */
-export function SellTab({ items, categories, onSell, onAddStock, initialCode = "",
+/* ---------- SELL SEVERAL PARTS IN ONE SALE ----------
+   One customer, one list: add the parts by searching, or write the list the way it
+   is said ("headlight toyota premio left @ 8000", "bumper note x2 @ 6500") and let the
+   shop find them. Every line keeps its own quantity and its own price, both can be
+   changed before anything is recorded, and nothing is recorded until Sell all. Each
+   line is saved as an ordinary sale of that part, so stock, the cash book, Undo
+   and Edit sale all behave exactly as they do for a single sale. */
+function MultiSaleForm({ items, categories, onSellMany }) {
+  const [query, setQuery] = useState("");
+  const [lines, setLines] = useState([]); // { key, code, qty, price }
+  const [listText, setListText] = useState("");
+  const [notFound, setNotFound] = useState([]);
+  const [buyer, setBuyer] = useState("");
+  const [phone, setPhone] = useState("");
+  const [payment, setPayment] = useState("Paid");
+  const [method, setMethod] = useState("Cash");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const byCode = useMemo(() => new Map(items.map((i) => [i.code, i])), [items]);
+  const catOf = (i) => categories.find((c) => c.key === i.cat);
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return items.filter((i) => matchesQuery(i, catOf(i), q)).slice(0, 8);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, categories, query]);
+
+  const addCode = (code, qty = 1, price = "") => {
+    setResult(null);
+    setLines((prev) => {
+      const at = prev.findIndex((l) => l.code === code);
+      if (at !== -1 && price === "") {
+        return prev.map((l, i) => (i === at ? { ...l, qty: String((Number(l.qty) || 0) + qty) } : l));
+      }
+      return [...prev, { key: `${code}-${Date.now()}-${prev.length}`, code, qty: String(qty), price: String(price) }];
+    });
+  };
+  const patchLine = (key, ch) => setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...ch } : l)));
+  const dropLine = (key) => setLines((prev) => prev.filter((l) => l.key !== key));
+
+  /* The written list: one part per line. Price after @ (or a last number of three
+     digits or more), pieces as x2 / 2x / 2 pcs. The words left over are searched
+     like the box above, and the best match is added - preferring one that is in
+     stock. A line that finds nothing is listed so it is not silently lost. */
+  const readList = () => {
+    const miss = [];
+    let added = 0;
+    for (const raw of listText.split(/\n|;/).map((x) => x.trim()).filter(Boolean)) {
+      let rest = raw.replace(/^\s*(?:\d{1,3}[.)]\s+|[-*•]\s+)/, "");
+      let price = "";
+      let qty = 1;
+      let m = rest.match(/@\s*([\d,]+)/);
+      if (m) { price = m[1].replace(/,/g, ""); rest = rest.replace(m[0], " "); }
+      else {
+        m = rest.match(/(?:^|\s)(?:ksh\.?|kes)?\s*([\d,]{3,})\s*(?:\/=|bob)?\s*$/i);
+        if (m) { price = m[1].replace(/,/g, ""); rest = rest.slice(0, m.index); }
+      }
+      m = rest.match(/\bx\s*(\d+)\b|\b(\d+)\s*x\b|\b(\d+)\s*(?:pcs|pc|pieces)\b/i);
+      if (m) { qty = Number(m[1] || m[2] || m[3]) || 1; rest = rest.replace(m[0], " "); }
+      const q = rest.replace(/[,()]/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+      if (!q) continue;
+      const found = items.filter((i) => matchesQuery(i, catOf(i), q));
+      const best = found.find((i) => i.qty > 0) || found[0];
+      if (!best) { miss.push(raw); continue; }
+      addCode(best.code, qty, price);
+      added += 1;
+    }
+    setNotFound(miss);
+    if (!miss.length) setListText("");
+    if (added) setResult(null);
+  };
+
+  const rows = lines.map((l) => {
+    const it = byCode.get(l.code);
+    const qty = Math.max(0, Math.floor(Number(l.qty) || 0));
+    const shelf = Number(it?.price) || 0;
+    const typed = String(l.price).trim() === "" ? null : Number(l.price);
+    const unit = typed !== null && isFinite(typed) && typed >= 0 ? typed : shelf;
+    const stock = Number(it?.qty) || 0;
+    const problem = !it ? "Part not found"
+      : qty < 1 ? "Quantity must be at least 1"
+      : qty > stock ? (stock === 0 ? "None in stock" : `Only ${stock} in stock`)
+      : "";
+    return { ...l, it, qty, unit, shelf, stock, problem, total: qty * unit };
+  });
+  const grand = rows.reduce((t, r) => t + r.total, 0);
+  const pieces = rows.reduce((t, r) => t + r.qty, 0);
+  const bad = rows.filter((r) => r.problem);
+
+  const sellAll = async () => {
+    if (!rows.length || bad.length || busy) return;
+    setBusy(true);
+    const r = await onSellMany(
+      rows.map((x) => ({
+        code: x.code, name: x.it?.name || undefined, qty: x.qty, buyer, phone,
+        paid: payment === "Paid", total: x.total, method, deduct: true, sourceBranch: "",
+        collection: null, when: null,
+      }))
+    );
+    setBusy(false);
+    if (r?.failed?.length) {
+      // Keep only what did not go through, so pressing again cannot sell a line twice.
+      const failedCodes = new Set(r.failed.map((f) => f.code));
+      setLines((prev) => prev.filter((l) => failedCodes.has(l.code)));
+      setResult({ ok: r.ok, failed: r.failed });
+    } else {
+      setLines([]); setBuyer(""); setPhone(""); setQuery(""); setNotFound([]);
+      setResult({ ok: r?.ok || rows.length, failed: [] });
+    }
+  };
+
+  return (
+    <div>
+      <div className="text-[#5A6472] text-xs mb-3 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3 leading-relaxed">
+        One customer, several parts. Search and tap parts to add them, or write the list and press{" "}
+        <span className="font-semibold text-[#1B2430]">Find these parts</span>. Each part keeps its own
+        quantity and its own price — change either before you sell. A left and a right headlight are
+        two different parts, so add the side that was sold.
+      </div>
+
+      <Field label="Find a part to add">
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Code, name, side or vehicle…" className={inputCls} />
+      </Field>
+      {matches.length > 0 && (
+        <div className="space-y-2 mb-3">
+          {matches.map((i) => (
+            <button
+              key={i.code}
+              onClick={() => { addCode(i.code); setQuery(""); }}
+              className="w-full text-left bg-white border border-[#DEE3E9] rounded-md p-3 flex items-center gap-3 active:bg-[#EEF2F6]"
+            >
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-semibold text-[#1B2430] truncate">{i.name}</div>
+                <div className="text-[11px] text-[#5A6472] truncate">
+                  {[i.side && i.side !== "Not Applicable" ? i.side : "", i.yearFrom ? `${i.yearFrom}${i.yearTo && i.yearTo !== i.yearFrom ? "–" + i.yearTo : ""}` : "", i.color].filter(Boolean).join(" · ")}
+                  {" "}<span className="font-mono">{i.code}</span>
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-xs font-bold text-[#1B2430]">{Number(i.price || 0).toLocaleString()}</div>
+                <div className={`text-[11px] ${i.qty > 0 ? "text-[#15926A]" : "text-[#DC3B2E]"}`}>{i.qty} in stock</div>
+              </div>
+              <Plus size={16} className="text-[#2563EB] shrink-0" />
+            </button>
+          ))}
+        </div>
+      )}
+
+      <Field label="Or write the list">
+        <textarea
+          value={listText}
+          onChange={(e) => setListText(e.target.value)}
+          rows={4}
+          placeholder={"headlight toyota premio left @ 8000\nrear bumper nissan note x2 @ 6500"}
+          className={inputCls + " font-mono text-sm"}
+        />
+      </Field>
+      <button
+        onClick={readList}
+        disabled={!listText.trim()}
+        className="w-full mb-3 border border-[#2563EB] text-[#2563EB] font-bold uppercase tracking-wide rounded-md py-2.5 text-xs flex items-center justify-center gap-2 disabled:opacity-40"
+      >
+        <Wand2 size={15} /> Find these parts
+      </button>
+      {notFound.length > 0 && (
+        <div className="mb-3 text-xs text-[#DC3B2E] bg-[#FBEAE8] border border-[#DC3B2E] rounded p-2">
+          <div className="font-semibold mb-1">No part found for:</div>
+          {notFound.map((x, i) => <div key={i} className="font-mono">{x}</div>)}
+          <div className="mt-1 text-[#5A6472]">Left in the box above so you can fix the words and try again.</div>
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="space-y-2 mb-3">
+          <div className="text-xs font-bold uppercase tracking-wide text-[#5A6472]">This sale — {rows.length} line{rows.length !== 1 ? "s" : ""}, {pieces} piece{pieces !== 1 ? "s" : ""}</div>
+          {rows.map((r) => (
+            <div key={r.key} className={`bg-white border rounded-md p-3 ${r.problem ? "border-[#DC3B2E]" : "border-[#DEE3E9]"}`}>
+              <div className="flex items-start gap-2">
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-semibold text-[#1B2430]">{r.it?.name || r.code}</div>
+                  <div className="text-[11px] text-[#5A6472]">
+                    {r.it?.side && r.it.side !== "Not Applicable" ? <span className="font-bold text-[#1B2430]">{r.it.side} · </span> : null}
+                    <span className="font-mono">{r.code}</span> · {r.stock} in stock · shelf price {r.shelf.toLocaleString()}
+                  </div>
+                </div>
+                <button onClick={() => dropLine(r.key)} className="text-[#DC3B2E] p-1" aria-label="Remove this line"><X size={18} /></button>
+              </div>
+              <div className="flex gap-2 mt-2 items-end">
+                <div className="w-20">
+                  <label className="block text-[10px] font-bold uppercase tracking-wide text-[#5A6472] mb-1">Qty</label>
+                  <input type="number" inputMode="numeric" min="1" value={lines.find((l) => l.key === r.key)?.qty ?? ""}
+                    onChange={(e) => patchLine(r.key, { qty: e.target.value })} className={inputCls} />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-[10px] font-bold uppercase tracking-wide text-[#5A6472] mb-1">Price each</label>
+                  <input type="number" inputMode="decimal" min="0" value={lines.find((l) => l.key === r.key)?.price}
+                    placeholder={String(r.shelf)} onChange={(e) => patchLine(r.key, { price: e.target.value })} className={inputCls} />
+                </div>
+                <div className="text-right w-24 pb-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wide text-[#5A6472]">Line</div>
+                  <div className="text-sm font-bold text-[#1B2430]">{r.total.toLocaleString()}</div>
+                </div>
+              </div>
+              {r.problem && <div className="text-[11px] text-[#DC3B2E] mt-1.5 flex items-center gap-1"><AlertTriangle size={12} /> {r.problem}</div>}
+            </div>
+          ))}
+
+          <div className="flex items-center justify-between bg-[#1B2430] text-[#F3F5F8] rounded-md px-4 py-3">
+            <span className="text-xs font-bold uppercase tracking-wide">Total</span>
+            <span className="text-lg font-bold">{grand.toLocaleString()}</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Buyer (optional)"><input value={buyer} onChange={(e) => setBuyer(e.target.value)} className={inputCls} /></Field>
+            <Field label="Phone (optional)"><input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" className={inputCls} /></Field>
+            <Field label="Payment">
+              <select value={payment} onChange={(e) => setPayment(e.target.value)} className={inputCls}>
+                {PAYMENT.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </Field>
+            <Field label="Paid by">
+              <select value={method} onChange={(e) => setMethod(e.target.value)} className={inputCls}>
+                {["Cash", "M-Pesa", "Bank"].map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </Field>
+          </div>
+
+          <button
+            onClick={sellAll}
+            disabled={busy || bad.length > 0}
+            className="w-full bg-[#2563EB] text-[#F3F5F8] font-bold uppercase tracking-wide rounded-md py-3 flex items-center justify-center gap-2 disabled:opacity-50"
+          >
+            {busy ? <Loader2 size={18} className="animate-spin" /> : <ShoppingCart size={18} />}
+            {busy ? "Recording…" : `Sell all ${rows.length} line${rows.length !== 1 ? "s" : ""}`}
+          </button>
+          {bad.length > 0 && <div className="text-[11px] text-[#DC3B2E] text-center">Fix the red line{bad.length !== 1 ? "s" : ""} first.</div>}
+        </div>
+      )}
+
+      {result && (
+        <div className={`mt-3 text-xs rounded-md p-3 border ${result.failed.length ? "text-[#DC3B2E] bg-[#FBEAE8] border-[#DC3B2E]" : "text-[#15926A] bg-[#E6F6EF] border-[#15926A]"}`}>
+          {result.ok > 0 && <div className="font-semibold">{result.ok} line{result.ok !== 1 ? "s" : ""} recorded.</div>}
+          {result.failed.map((f) => <div key={f.code}>{f.code}: {f.error} — still on the list, nothing was recorded for it.</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SellTab({ items, categories, onSell, onSellMany, onAddStock, initialCode = "",
                           user = "", admin = false, onChanged }) {
   /* Recording a sale and looking back at the ones already recorded are the same
      job at the same counter — "did that go through?" is asked ten seconds after
@@ -6277,16 +7450,18 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
   return (
     <div className="bp-fade-up">
       <SectionTitle
-        eyebrow={mode === "history" ? "Every sale on record" : mode === "manual" ? "Part not on the list, or an earlier date" : "Record a sale"}
+        eyebrow={mode === "many" ? "Several parts, one customer" : mode === "history" ? "Every sale on record" : mode === "manual" ? "Part not on the list, or an earlier date" : mode === "newpart" ? "A part that is not on the system yet" : "Record a sale"}
         title="Sales"
       />
 
       {/* Only between sales. Mid-sale this would be a way to lose a half-typed
           sale by tapping the wrong thing. */}
       {!selected && (
-        <div className="flex gap-2 mb-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-4">
           {[
             { id: "sell", label: "Record a sale", icon: ShoppingCart },
+            { id: "many", label: "Sell several", icon: Boxes },
+            { id: "newpart", label: "New part", icon: PackagePlus },
             { id: "manual", label: "Add sale", icon: Plus },
             { id: "history", label: "All sales", icon: Clock },
           ].map((m) => (
@@ -6305,8 +7480,12 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
         </div>
       )}
 
-      {mode === "history" && !selected ? (
+      {mode === "many" && !selected ? (
+        <MultiSaleForm items={items} categories={categories} onSellMany={onSellMany} />
+      ) : mode === "history" && !selected ? (
         <SalesHistory user={user} admin={admin} onChanged={onChanged} />
+      ) : mode === "newpart" && !selected ? (
+        <NewPartSaleForm items={items} categories={categories} user={user} onDone={onChanged} />
       ) : mode === "manual" && !selected ? (
         <ManualSaleForm items={items} categories={categories} user={user} onDone={onChanged} />
       ) : !selected ? (
@@ -6330,6 +7509,16 @@ export function SellTab({ items, categories, onSell, onAddStock, initialCode = "
                 )}
               </button>
             ))}
+            {/* Not on the system at all: add it and sell it in one step. */}
+            <button
+              onClick={() => setMode("newpart")}
+              className="w-full text-left border border-dashed border-[#2563EB] text-[#2563EB] rounded-md px-3 py-2.5 text-sm font-semibold flex items-center gap-2"
+            >
+              <PackagePlus size={16} />
+              {query.trim() && matches.length === 0
+                ? `Not found — add “${query.trim()}” as a new part and sell it`
+                : "Part not on the system? Add it and sell it"}
+            </button>
           </div>
           {/* Only while nothing is being sold. During a sale the screen belongs to
               the part in front of the customer; between sales this is the question
@@ -8086,10 +9275,7 @@ export function ReportsTab({
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to open the printable report."); return; }
-    w.document.write(html);
-    w.document.close();
+    openDocument(html);
   };
 
   // One person's full record, opened from the seller list.
@@ -11096,10 +12282,7 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to open the PDF."); return; }
-    w.document.write(html);
-    w.document.close();
+    openDocument(html);
   };
 
   const shareWhatsApp = () => {
@@ -11706,10 +12889,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to open the PDF."); return; }
-    w.document.write(html);
-    w.document.close();
+    openDocument(html);
   };
 
   const shareWhatsApp = () => {
@@ -12603,9 +13783,7 @@ function CreditStatement({ account, user, admin, onBack, onChanged }) {
 </div>
 <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
 </body></html>`;
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to print the statement."); return; }
-    w.document.write(html); w.document.close();
+    openDocument(html);
   };
 
   // Small printable slip for a single charge/payment just recorded.
@@ -12640,9 +13818,7 @@ function CreditStatement({ account, user, admin, onBack, onChanged }) {
 </div>
 <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
 </body></html>`;
-    const w = window.open("", "_blank");
-    if (!w) { alert("Allow pop-ups to print the slip."); return; }
-    w.document.write(html); w.document.close();
+    openDocument(html);
   };
 
   return (

@@ -324,6 +324,16 @@ export const SIDED_CATS = ["DOR", "HDL", "TLL", "SMI", "SMN", "WNL", "WNR", "BTL
    already its own section (FBM), so the word adds nothing. */
 export const POSITIONED_CATS = ["DOR", "HNG", "GLS", "INT"];
 
+/* Sections where a PAIR is two separate parts: a left headlight and a right one
+   are different pieces that do not interchange, and one of them can be sold
+   while the other stays on the shelf. A pair entered in one go is therefore
+   saved as TWO parts - Left and Right - each with its own code, count and sale
+   history, so the system can say exactly which side is left. Doors and the other
+   two-ended sections are left out: their side already says front or rear as
+   well, and a "pair" there does not say which end. */
+export const PAIRABLE_CATS = SIDED_CATS.filter((c) => !POSITIONED_CATS.includes(c));
+export const canSplitPair = (cat, side) => String(side || "").trim() === "Pair" && PAIRABLE_CATS.includes(cat);
+
 /* The sides worth offering for a section, so the dropdown asks the question the
    shop would actually answer. `current` is passed so a part already saved with
    some other value still shows its own side instead of silently reading as

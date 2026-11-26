@@ -17,7 +17,7 @@
    the person needs to fill in. It never guesses a brand it
    has not been told about.
 --------------------------------------------------------- */
-import { BRANDS, DEFAULT_CATEGORIES, SIDED_CATS, POSITIONED_CATS } from "../data.js";
+import { BRANDS, DEFAULT_CATEGORIES, SIDED_CATS, POSITIONED_CATS, canSplitPair } from "../data.js";
 
 /* ---------- category words ---------- */
 /* Every way we have heard a category asked for, in the shop and on
@@ -77,7 +77,7 @@ const SIDE_WORDS = [
   { side: "Right", words: ["right hand side", "right-hand side", "right hand", "r/h/s", "rhs", "r/h", "offside", "off side", "right side", "right"] },
   { side: "Front", words: ["front"] },
   { side: "Rear", words: ["rear", "back"] },
-  { side: "Pair", words: ["pair", "both sides", "both", "set of two", "set"] },
+  { side: "Pair", words: ["left and right", "left & right", "left/right", "left + right", "lh and rh", "lh & rh", "lh/rh", "l and r", "l & r", "l&r", "l/r", "pair", "both sides", "both", "set of two", "set"] },
   { side: "Center", words: ["center", "centre", "middle"] },
 ];
 const SIDE_PHRASES = SIDE_WORDS.flatMap(({ side, words }) => words.map((w) => ({ side, w })))
@@ -491,8 +491,11 @@ export function parsePartLine(rawLine, categories = [], heading = null) {
     }
     return null;
   };
-  const hand = found(["Left", "Right"]);
+  let hand = found(["Left", "Right"]);
   const other = found(["Pair", "Center"]);
+  /* "Left and right" is a pair, not a left: the pair words that contain a hand
+     word own that word, or the line would read as the left one alone. */
+  if (hand && other && other.side === "Pair" && hand.at >= other.at && hand.at < other.at + other.len) hand = null;
   let position = found(["Front", "Rear"]);
   if (position) {
     /* "front bumper", "rear light", "back light": the word is naming the part,
@@ -835,12 +838,34 @@ export function readHeading(rawLine, categories = []) {
   return { cat: row.cat, brand: row.brand || "", raw: line };
 }
 
+/* ---------- a pair is two parts ----------
+   A line for a pair ("headlights - left and right", "pair of tail lights") is
+   two parts: Left and Right. Each gets the quantity and price written on the line,
+   its own code, and its own count, so one can be sold and the other stays on the
+   shelf with its side still on it. `fromPair` is only there so the checking
+   screen can say where the extra row came from. */
+export function splitPairRow(row) {
+  if (!canSplitPair(row?.cat, row?.side)) return [row];
+  return ["Left", "Right"].map((side) => {
+    const next = { ...row, side, fromPair: true };
+    next.id = row.id ? `${row.id}${side === "Left" ? "L" : "R"}` : undefined;
+    if (next.id === undefined) delete next.id;
+    next.missing = (row.missing || []).filter((m) => m !== "side");
+    return next;
+  });
+}
+const settlePair = splitPairRow;
+
 /* ---------- a whole pasted list ---------- */
 
 /* Split on new lines, and also on ";" or " / " so a list pasted as one
    long paragraph still comes apart. Returns one row per part, each with
    an id so the review screen can edit them independently. */
-export function parsePartsList(text, categories = []) {
+/* `defaultCat` is a section chosen BEFORE pasting ("this whole list is headlights").
+   It starts the list under that heading, exactly as if the first line had been
+   "THESE ARE HEADLIGHTS:" — so it only fills lines that name no section of their
+   own, and a heading written inside the list still takes over from that point. */
+export function parsePartsList(text, categories = [], defaultCat = "") {
   const chunks = tidy(String(text || ""))
     // A numbered list pasted as one line: put the numbers back on their own.
     .replace(/\s+(\d{1,3})[.)]\s+/g, "\n$1. ")
@@ -853,12 +878,12 @@ export function parsePartsList(text, categories = []) {
      list is written, one heading over a run of lines. There is no "end of run"
      mark to look for: blank lines are gone by the time we get here, and a shop
      that wanted one would have to be told to write it. */
-  let heading = null;
+  let heading = defaultCat ? { cat: defaultCat, brand: "", raw: "" } : null;
   for (const chunk of chunks) {
     const h = readHeading(chunk, categories);
     if (h) { heading = h; continue; }
     const row = parsePartLine(chunk, categories, heading);
-    if (row) rows.push({ id: `r${rows.length}`, ...row });
+    if (row) for (const one of settlePair(row)) rows.push({ ...one, id: `r${rows.length}` });
   }
   return rows;
 }

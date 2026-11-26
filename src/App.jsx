@@ -743,7 +743,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
         : `${added} part${added !== 1 ? "s" : ""} added to inventory`,
       failed ? "warn" : "ok"
     );
-    return { added, failed, firstError };
+    return { added, failed, firstError, codes: saved.map((x) => x.code) };
   };
   /* There is no longer a second half to a pasted list. Every line on it is a new
      part — the owner's rule, recorded in planRows (src/lib/parseParts.js) — so the
@@ -766,6 +766,39 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
         `${r.short ? ". Fewer were in stock than you sold — check the count" : ""}`,
       sale.paid && !r.short ? "ok" : "warn");
   };
+  /* Several parts sold to one customer in one go. Each line is an ordinary sale
+     (so stock, the cash book, Undo and Edit sale all work on it as usual); they
+     are sent one after another and reported once. A line that is refused is
+     handed back by name so the screen can keep it and nothing is sold twice. */
+  const handleSellMany = async (sales) => {
+    let ok = 0;
+    let queued = 0;
+    const failed = [];
+    for (const sale of sales) {
+      try {
+        const r = await api.sellItem(sale, user);
+        if (r?.queued) queued += 1; else ok += 1;
+      } catch (e) {
+        failed.push({ code: sale.code, error: e?.message || String(e) });
+      }
+    }
+    const done = ok + queued;
+    if (done) {
+      const units = sales.filter((s) => !failed.some((f) => f.code === s.code)).reduce((t, s) => t + s.qty, 0);
+      showToast(
+        failed.length
+          ? `${done} sold, ${failed.length} not recorded`
+          : queued
+          ? `No signal — ${done} line${done !== 1 ? "s" : ""} saved on this phone and will send by itself`
+          : `${done} line${done !== 1 ? "s" : ""} sold (${units} piece${units !== 1 ? "s" : ""}) — sent to ${shopTitle}`,
+        failed.length || queued ? "warn" : "ok"
+      );
+      reloadItems();
+    } else if (failed.length) {
+      showToast(failed[0].error || "Nothing was recorded", "warn");
+    }
+    return { ok: done, failed };
+  };
   /* Returns whether it actually went through, because Edit Parts saves the
      count and the details one after the other and must not carry on past a
      failed count. */
@@ -785,6 +818,15 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
         : `Deleted ${code}`,
       "warn"
     );
+  /* Undo a deletion from the Deleted parts list. Unlike the handlers around it this one
+     THROWS on failure instead of toasting, because the list shows the reason on the row
+     of the part that could not be put back. */
+  const handleRestoreDeleted = async (id) => {
+    const r = await api.restoreDeletedPart(id, user);
+    showToast(`${r.code} put back on the stock list`);
+    reloadItems();
+    return r;
+  };
   const handleEditItem = async (code, patch) => {
     let ok = false;
     await run(async () => { await api.updateItem(code, patch, user); ok = true; }, `Updated ${code}`);
@@ -940,6 +982,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
           canEdit={can("edit")}
           onBulkDelete={can("delete") ? handleBulkDelete : undefined}
           onBulkAddStock={handleBulkAddStock}
+          onRestoreDeleted={can("delete") ? handleRestoreDeleted : undefined}
           screen={screenName("inventory")}
         />
       )}
@@ -1020,6 +1063,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
           items={items}
           categories={CATEGORIES}
           onSell={handleSell}
+          onSellMany={handleSellMany}
           /* So a wrong count can be corrected without leaving the sale. It
              is the same action as Add New Stock, which everybody may use —
              just reached from where the wrong count actually shows up. */
