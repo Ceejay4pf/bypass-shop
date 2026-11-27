@@ -6,6 +6,8 @@ import FrontDoor from "./FrontDoor.jsx";
 import ShopPicker from "./ShopPicker.jsx";
 import OwnerConsole from "./OwnerConsole.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
+import { DialogHost } from "./lib/dialogs.jsx";
+import { warmPdfTools } from "./DocViewer.jsx";
 import { forgetDoor } from "./lib/publicRoute.js";
 import {
   KNOWN_SHOPS, resolveRoute, pathFor, mergeShops, findShop,
@@ -318,6 +320,13 @@ ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <ErrorBoundary>
       <Root />
+      <DialogHost />
     </ErrorBoundary>
   </React.StrictMode>
 );
+
+/* Fetch the PDF libraries while the phone is idle, so the first receipt or report
+   opened does not wait on them. Failure is fine: the viewer retries on demand. */
+const warm = () => { warmPdfTools().catch(() => {}); };
+if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 8000 });
+else setTimeout(warm, 4000);

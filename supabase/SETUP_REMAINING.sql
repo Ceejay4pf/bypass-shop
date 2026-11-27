@@ -15,6 +15,7 @@
 --   1. Branch Transfers          — public.transfers
 --   2. Staff Directory           — public.staff_contacts
 --   3. Who can be sent a code    — public.staff_reachability()
+--   4. Customer Requests         — public.customer_requests (added later; same safe-to-re-run rules)
 --
 -- Nothing in here touches stock, sales, prices or accounts. It creates two
 -- tables that are currently absent and one read-only function.
@@ -353,8 +354,72 @@ end $outer$;
 
 
 -- ------------------------------------------------------------
+-- 4. Customer Requests — public.customer_requests
+--    What people ask for at the counter. Same file as supabase/customer_requests.sql.
+-- ------------------------------------------------------------
+create table if not exists public.customer_requests (
+  id        uuid primary key default gen_random_uuid(),
+  ts        timestamptz not null default now(),
+  text      text not null,                 -- what the customer asked for, as typed
+  key       text not null,                 -- the same ask in a standard form, for counting
+  outcome   text not null default 'none'
+              check (outcome in ('sold', 'had', 'none')),  -- sold | had it, no sale | didn't have it
+  car       text,
+  phone     text,
+  note      text,
+  by_name   text
+);
+
+-- shop_id: from birth when the database has shops; the table is new and empty, so
+-- NOT NULL is safe here.
+do $$
+begin
+  if to_regclass('public.shops') is not null then
+    alter table public.customer_requests
+      add column if not exists shop_id uuid references public.shops(id) on delete restrict;
+    if not exists (select 1 from public.customer_requests where shop_id is null) then
+      alter table public.customer_requests alter column shop_id set not null;
+    end if;
+  else
+    alter table public.customer_requests add column if not exists shop_id uuid;
+  end if;
+end $$;
+
+create index if not exists customer_requests_ts_idx   on public.customer_requests (ts desc);
+create index if not exists customer_requests_key_idx  on public.customer_requests (key);
+create index if not exists customer_requests_shop_idx on public.customer_requests (shop_id);
+
+-- ---------- ROW LEVEL SECURITY ----------
+alter table public.customer_requests enable row level security;
+
+do $$
+begin
+  execute 'drop policy if exists "customer_requests_all" on public.customer_requests';
+  execute 'drop policy if exists "shop_staff_all" on public.customer_requests';
+
+  if to_regprocedure('public.my_shop_ids()') is not null then
+    -- Multi-shop: any member of the shop, and nothing at all of another shop's.
+    -- `with check` matters as much as `using`: without it a member could write a
+    -- row stamped with a shop they do not belong to.
+    execute 'create policy "shop_staff_all" on public.customer_requests for all to authenticated
+               using (shop_id in (select public.my_shop_ids()))
+               with check (shop_id in (select public.my_shop_ids()))';
+  else
+    execute 'create policy "customer_requests_all" on public.customer_requests
+               for all to authenticated using (true) with check (true)';
+  end if;
+end $$;
+
+-- ---------- REALTIME (a request recorded on one phone shows on the others) ----------
+do $$ begin
+  execute 'alter publication supabase_realtime add table public.customer_requests';
+exception when others then null; end $$;
+
+
+-- ------------------------------------------------------------
 -- Done. Go back to the app and reload it.
 --   Branch Transfers            works
+--   Customer Requests           works
 --   Settings → Staff Directory  works
 --   Settings → Who can be sent a code   works
 --   Customer page → My Orders → Check for the shop's reply   works

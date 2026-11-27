@@ -3,6 +3,8 @@
 --------------------------------------------------------- */
 import React, { useMemo, useState, useEffect } from "react";
 import * as api from "./lib/api.js";
+import { askConfirm, askNumber, askText, showError } from "./lib/dialogs.jsx";
+import { OUTCOMES as REQUEST_OUTCOMES, rankRequests, matchStock, stockLine } from "./lib/requests.js";
 import {
   Search, Plus, PackagePlus, ShoppingCart, Bell, Boxes, X, Check,
   AlertTriangle, TrendingUp, DollarSign, Package, Layers, ImagePlus,
@@ -63,6 +65,8 @@ import { printDoc, printHtml } from "./financeUI.jsx";
 import { openDocument } from "./DocViewer.jsx";
 import { findDuplicateGroups, dupKey } from "./lib/duplicates.js";
 import { compactBlock } from "./lib/compactStock.js";
+import { dayKey, receiptsOfDay, zReportHtml, refundSlipHtml, reminderMessage, reminderLink, oldestBucket, duplicateReceiptHtml } from "./lib/closing.js";
+import { kes as docKes, amountInWords, docCss, paperCss, shopBlock, mainLine, agingOf, ageingHtml, periodOf, addDays, longDate, longDateTime, shortDate } from "./lib/docKit.js";
 /* Which parts share a shelf, and what typing one price into that shelf would
    actually overwrite. Pure and node-testable on purpose — see the note at the top
    of src/lib/pricing.js. */
@@ -1402,14 +1406,27 @@ export function InventoryTab({ items, categories, onDelete, onOpenLedger, canEdi
           : null,
       });
     };
-    const bulkAdd = () => {
+    const bulkAdd = async () => {
       const codes = list.filter((it) => selected.has(it.code)).map((it) => it.code);
       if (!codes.length) return;
-      const raw = prompt(`Add how many units to each of the ${codes.length} selected item(s)?`, "1");
-      const amount = Number(raw);
-      if (amount > 0) {
-        onBulkAddStock?.(codes, amount);
+      const count = codes.length;
+      const amount = await askNumber({
+        title: `Add stock to ${count} part${count !== 1 ? "s" : ""}`,
+        message: "Every selected part gets the same number of units.",
+        label: "Units to add to each part",
+        initial: 1,
+        min: 1,
+        max: 9999,
+        confirmLabel: "Add stock",
+        preview: (n) => `${n} × ${count} part${count !== 1 ? "s" : ""} = ${n * count} units added in total`,
+      });
+      if (!amount) return; // cancelled
+      try {
+        await onBulkAddStock?.(codes, amount);
         exitSelect();
+      } catch (e) {
+        // Selection is kept so nothing has to be re-ticked.
+        showError({ title: "Couldn't add the stock", message: e?.message || String(e) });
       }
     };
 
@@ -1791,10 +1808,17 @@ export function LowStockTab({ items, categories, onOpenLedger }) {
           <td>${escapeHtml(i.location || "")}</td>
           <td class="c ${Number(i.qty) === 0 ? "out" : ""}">${Number(i.qty)}</td>
           <td class="c">${reorderLevel(i) || "finished"}</td>
+          <td class="c">${shortBy(i) || ""}</td>
           <td class="c"></td>
         </tr>`
       )
       .join("");
+    const finishedCount = lowStock.filter((i) => Number(i.qty) === 0).length;
+    const runningLow = lowStock.length - finishedCount;
+    const shortBy = (i) => {
+      const lvl = Number(reorderLevel(i)) || 0;
+      return lvl > Number(i.qty) ? lvl - Number(i.qty) : 0;
+    };
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>Reorder List</title>
 <style>
@@ -1817,19 +1841,31 @@ export function LowStockTab({ items, categories, onOpenLedger }) {
   .foot { margin-top:28px; color:#5A6472; font-size:11px; border-top:1px solid #DEE3E9; padding-top:10px; }
   tr { break-inside: avoid; }
   @media print { body { padding:0; } .wrap { max-width:none; } th { -webkit-print-color-adjust:exact; print-color-adjust:exact; } td.out { -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
+  ${docCss("#DC3B2E")}
 </style></head>
 <body><div class="wrap">
   <div class="head">
     <div><div class="sub">${escapeHtml(SHOP_INFO.eyebrow)}</div><div class="brand">${escapeHtml(SHOP_INFO.branch.name)}</div></div>
     <div class="doc"><div class="t">Reorder List</div><div class="m">${today}</div><div class="m">${lowStock.length} part(s) to buy</div></div>
   </div>
+  <div style="color:#5A6472;font-size:11px;margin-bottom:4px">${[SHOP_INFO.branch.location, SHOP_INFO.branch.phone ? "Tel: " + SHOP_INFO.branch.phone : ""].filter(Boolean).map(escapeHtml).join(" · ")}</div>
+  ${lowStock.length ? `<div class="chips">
+    <div class="chip bad"><div class="k">Finished</div><div class="v" style="color:#DC3B2E">${finishedCount}</div></div>
+    <div class="chip"><div class="k">Running low</div><div class="v">${runningLow}</div></div>
+    <div class="chip"><div class="k">Parts to buy</div><div class="v">${lowStock.length}</div></div>
+  </div>` : ""}
   <div style="font-size:12px;color:#5A6472">${escapeHtml(scope)} · ${escapeHtml(urgencyLabel)}${query.trim() ? ` · matching “${escapeHtml(query.trim())}”` : ""}</div>
   ${lowStock.length
       ? `<table><thead><tr>
-      <th class="c">#</th><th>Code</th><th>Item</th><th>Section</th><th>Location</th>
-      <th class="c">Left</th><th class="c">Reorder at</th><th class="c">Bought</th>
+      <th class="c">#</th><th>Part No.</th><th>Item</th><th>Section</th><th>Location</th>
+      <th class="c">Left</th><th class="c">Reorder at</th><th class="c">Short by</th><th class="c">Bought</th>
     </tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="empty">Nothing is finished, and nothing has reached a reorder level set on it.</div>`}
+  ${lowStock.length ? `<table class="sig3"><tr>
+    <td><div class="line"></div>Prepared by</td>
+    <td><div class="line"></div>Bought by</td>
+    <td><div class="line"></div>Checked in by &amp; date</td>
+  </tr></table>` : ""}
   <div class="foot">“Left” is what the system held on ${today} — check the shelf before buying. The last column is for writing in how many were actually brought back.</div>
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
@@ -2045,10 +2081,18 @@ export function PrintStockTab({ items, categories }) {
      named for what it is rather than quietly filed under front. */
   const printBlocks = useMemo(() => {
     const out = [];
+    // Numbers sort as numbers and case is ignored: "Fit 2" before "Fit 10", "bmw" with "BMW".
+    const abc = (x, y) => String(x ?? "").localeCompare(String(y ?? ""), undefined, { numeric: true, sensitivity: "base" });
     for (const c of chosenCats) {
       const list = filtered
         .filter((i) => i.cat === c.key)
-        .sort((a, b) => String(a.code).localeCompare(String(b.code)));
+        .sort(
+          (a, b) =>
+            abc(a.name || `${a.brand || ""} ${a.model || ""}`, b.name || `${b.brand || ""} ${b.model || ""}`) ||
+            abc(a.yearFrom || 0, b.yearFrom || 0) ||
+            abc(a.side, b.side) ||
+            abc(a.code, b.code)
+        );
       if (!list.length) continue;
       if (POSITIONED_CATS.includes(c.key)) {
         const parts = POSITION_ORDER
@@ -2066,7 +2110,10 @@ export function PrintStockTab({ items, categories }) {
       }
       out.push({ cat: c, head: c.label, rows: list });
     }
-    return out;
+    /* Sections A–Z by label, however the categories are ordered on screen. The
+       ends of a car keep their own order inside their label (Front, then Rear). */
+    const at = new Map(out.map((b, n) => [b, n]));
+    return out.sort((a, b) => abc(a.cat.label, b.cat.label) || at.get(a) - at.get(b));
   }, [chosenCats, filtered]);
 
   /* How tightly to pack the pages.
@@ -2092,7 +2139,7 @@ export function PrintStockTab({ items, categories }) {
   /* The folded rows, worked out once and used for the page estimate, so the screen
      cannot promise fewer sheets than get printed. */
   const compactBlocks = useMemo(
-    () => printBlocks.map((b) => ({ b, ...compactBlock(b.rows) })),
+    () => printBlocks.map((b) => ({ b, ...compactBlock(b.rows, { fullCode: true }) })),
     [printBlocks]
   );
   const rowCount = compact
@@ -2244,7 +2291,7 @@ export function PrintStockTab({ items, categories }) {
             ${stacked
               ? stackFor(b.rows, b.cat.key)
               : useCompact
-              ? compactFor(compactBlock(b.rows))
+              ? compactFor(compactBlock(b.rows, { fullCode: true }))
               : tableFor(b.rows, b.cat.key)}
           </div>`
       )
@@ -2286,7 +2333,7 @@ export function PrintStockTab({ items, categories }) {
   td.nw { white-space:nowrap; }
   td.ok { color:#15926A; font-weight:700; }
   td.no { color:#9AA4B1; }
-  .sn { font-family: ui-monospace, monospace; font-weight:600; color:${shopAccent()}; font-size:.92em; }
+  .sn { font-family: ui-monospace, monospace; font-weight:600; color:${shopAccent()}; font-size:.85em; word-break:break-all; }
   th.c, td.c { text-align:center; } th.r, td.r { text-align:right; }
   td.mono { font-family: ui-monospace, monospace; color:${shopAccent()}; white-space:nowrap; }
   .empty { color:#5A6472; padding:40px; text-align:center; }
@@ -2665,15 +2712,23 @@ export function ApprovalsTab({ currentUserId }) {
       ...r,
       pending: (r.pending || []).filter((p) => p !== perm),
     }));
-  const logout = (id, name) => {
-    if (!confirm(`Log ${name} out now? They stay approved and can sign back in.`)) return;
+  const logout = async (id, name) => {
+    const ok = await askConfirm({
+      title: `Log ${name} out now?`,
+      message: "They stay approved and can sign back in.",
+      confirmLabel: "Log out",
+    });
+    if (!ok) return;
     act(id, () => api.forceLogout(id));
   };
-  const rename = (id, current) => {
-    const next = prompt("New name for this account:", current);
-    if (next == null) return;
-    const name = next.trim();
-    if (!name || name === current) return;
+  const rename = async (id, current) => {
+    const name = await askText({
+      title: "Rename this account",
+      label: "New name",
+      initial: current,
+      confirmLabel: "Rename",
+    });
+    if (!name || name === current) return; // cancelled, or unchanged
     act(id, () => api.renameUser(id, name), (r) => ({ ...r, name }));
   };
 
@@ -2893,9 +2948,14 @@ export function ApprovalsTab({ currentUserId }) {
                             <LogOut size={15} /> Log out
                           </button>
                           <button
-                            onClick={() => {
-                              if (confirm(`Revoke access for ${r.name}? They'll be locked out until re-approved.`))
-                                setApproved(r.id, false);
+                            onClick={async () => {
+                              const ok = await askConfirm({
+                                title: `Revoke access for ${r.name}?`,
+                                message: "They'll be locked out until you approve them again.",
+                                confirmLabel: "Revoke",
+                                danger: true,
+                              });
+                              if (ok) setApproved(r.id, false);
                             }}
                             disabled={busy === r.id}
                             className="flex items-center gap-1.5 border border-[#DC3B2E] text-[#DC3B2E] text-sm font-semibold rounded-md px-3 py-2 disabled:opacity-60"
@@ -9210,6 +9270,37 @@ export function ReportsTab({
       const cls = c.pct >= 0 ? "up" : "down";
       return ` <span class="${cls}">(${c.pct >= 0 ? "+" : ""}${Math.round(c.pct)}% vs before)</span>`;
     };
+    /* Two views the screen has no room for but a manager reading the paper wants:
+       which parts earned the most, and how the takings fell day by day. Both come
+       straight from the sales already filtered above, so they always add up to the
+       same revenue as the headline. */
+    const partMap = new Map();
+    for (const n of sales) {
+      const key = String(n.name || n.code || "—").trim();
+      const e = partMap.get(key) || { name: key, units: 0, revenue: 0 };
+      e.units += Number(n.qty || 0);
+      e.revenue += Number(n.total || 0);
+      partMap.set(key, e);
+    }
+    const topParts = [...partMap.values()].sort((a, b) => b.revenue - a.revenue || b.units - a.units).slice(0, 10);
+    const dayMap = new Map();
+    for (const n of sales) {
+      const key = new Date(n.ts).toLocaleDateString("en-CA");
+      const e = dayMap.get(key) || { day: key, count: 0, revenue: 0, pending: 0 };
+      e.count += 1;
+      e.revenue += Number(n.total || 0);
+      if (!n.paid) e.pending += Number(n.total || 0);
+      dayMap.set(key, e);
+    }
+    const byDay = [...dayMap.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+    const avgSale = sales.length ? Math.round(revenue / sales.length) : 0;
+    const collectedPct = revenue > 0 ? Math.round((paidRevenue / revenue) * 100) : 0;
+    const perTopParts = topParts
+      .map((x, i) => `<tr><td class="c">${i + 1}</td><td>${escapeHtml(x.name)}</td><td class="c">${x.units}</td><td class="r">${x.revenue.toLocaleString()}</td><td class="r">${revenue > 0 ? Math.round((x.revenue / revenue) * 100) : 0}%</td></tr>`)
+      .join("");
+    const perDay = byDay
+      .map((x) => `<tr><td>${escapeHtml(shortDate(x.day + "T12:00:00"))}</td><td class="c">${x.count}</td><td class="r">${x.revenue.toLocaleString()}</td><td class="r ${x.pending ? "due" : ""}">${x.pending ? x.pending.toLocaleString() : "—"}</td></tr>`)
+      .join("");
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>Sales Report</title>
 <style>
@@ -9244,10 +9335,12 @@ export function ReportsTab({
   .foot { margin-top:24px; color:#5A6472; font-size:11px; border-top:1px solid #DEE3E9; padding-top:10px; }
   tr { break-inside: avoid; }
   @media print { body { padding:0; } .wrap { max-width:none; } th { -webkit-print-color-adjust:exact; print-color-adjust:exact; } }
+  ${docCss(shopAccent())}
 </style></head>
 <body><div class="wrap">
   <div class="head">
-    <div><div class="sub">${escapeHtml(SHOP_INFO.eyebrow)}</div><div class="brand">${escapeHtml(SHOP_INFO.branch.name)}</div></div>
+    <div><div class="sub">${escapeHtml(SHOP_INFO.eyebrow)}</div><div class="brand">${escapeHtml(SHOP_INFO.branch.name)}</div>
+      <div style="color:#5A6472;font-size:11px;margin-top:3px">${[SHOP_INFO.branch.location, SHOP_INFO.branch.phone ? "Tel: " + SHOP_INFO.branch.phone : "", SHOP_INFO.branch.email].filter(Boolean).map(escapeHtml).join(" · ")}</div></div>
     <div class="doc"><div class="t">Sales Report</div><div class="m">${today}</div><div class="m">${sales.length} sale(s)</div></div>
   </div>
   <div class="scope">Period: <b>${escapeHtml(rangeLabel)}</b> · Sold by: <b>${escapeHtml(who)}</b> · <b>${escapeHtml(pay)}</b>${query.trim() ? ` · matching <b>“${escapeHtml(query.trim())}”</b>` : ""}</div>
@@ -9256,6 +9349,9 @@ export function ReportsTab({
     <div><div class="k">Revenue</div><div class="v">KES ${revenue.toLocaleString()}${vs(revenue, tBefore.revenue)}</div></div>
     <div><div class="k">Paid</div><div class="v" style="color:#15926A">KES ${paidRevenue.toLocaleString()}</div></div>
     <div><div class="k">Pending</div><div class="v" style="color:#DC3B2E">KES ${pending.toLocaleString()}</div></div>
+    <div><div class="k">Sales made</div><div class="v">${sales.length}</div></div>
+    <div><div class="k">Average sale</div><div class="v">KES ${avgSale.toLocaleString()}</div></div>
+    <div><div class="k">Collected</div><div class="v">${collectedPct}%</div></div>
     ${admin ? `<div><div class="k">Profit (estimate)</div><div class="v">KES ${Math.round(profit).toLocaleString()}${vs(profit, profitBefore)}</div></div>` : ""}
   </div>
   <div class="note">“vs before” compares this period with the one of the same length immediately before it${admin ? `. Profit is an estimate — ${PROFIT_VAT_MULTIPLE}× the VAT inside a sale, the shop's own rule — because what each part cost is not recorded` : ""}.</div>
@@ -9263,6 +9359,10 @@ export function ReportsTab({
     ${sellers.length > 1 ? `<div><h3>By person</h3><table><thead><tr><th>Person</th><th class="c">Sales</th><th class="c">Pcs</th><th class="r">Revenue</th><th class="r">Unpaid</th></tr></thead><tbody>${perPerson}</tbody></table></div>` : ""}
     ${sections.length > 1 ? `<div><h3>By section</h3><table><thead><tr><th>Section</th><th class="c">Sales</th><th class="c">Pcs</th><th class="r">Revenue</th><th class="r">Share</th></tr></thead><tbody>${perSection}</tbody></table></div>` : ""}
   </div>
+  ${(topParts.length > 1 || byDay.length > 1) ? `<div class="cols">
+    ${topParts.length > 1 ? `<div><h3>Top selling parts</h3><table><thead><tr><th class="c">#</th><th>Part</th><th class="c">Pcs</th><th class="r">Revenue</th><th class="r">Share</th></tr></thead><tbody>${perTopParts}</tbody></table></div>` : ""}
+    ${byDay.length > 1 ? `<div><h3>By day</h3><table><thead><tr><th>Day</th><th class="c">Sales</th><th class="r">Revenue</th><th class="r">Unpaid</th></tr></thead><tbody>${perDay}</tbody></table></div>` : ""}
+  </div>` : ""}
   <h3>Every sale</h3>
   ${sales.length
       ? `<table><thead><tr>
@@ -9271,6 +9371,12 @@ export function ReportsTab({
     </tr></thead><tbody>${rows}</tbody>
     <tfoot><tr><td colspan="8">Total</td><td class="r">${revenue.toLocaleString()}</td><td></td></tr></tfoot></table>`
       : `<div class="empty">No sales match this filter.</div>`}
+  <div class="words"><b>Revenue in words</b>${escapeHtml(amountInWords(revenue))}</div>
+  <table class="sig3"><tr>
+    <td><div class="line"></div>Prepared by</td>
+    <td><div class="line"></div>Checked by</td>
+    <td><div class="line"></div>Date</td>
+  </tr></table>
   <div class="foot">Generated from ${escapeHtml(SHOP_INFO.branch.name)} on ${today}. Pending totals are money not yet received. Undone sales are excluded — the goods came back.</div>
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
@@ -10135,7 +10241,13 @@ export function StaffFeedTab({
   };
 
   const remove = async (id) => {
-    if (!confirm("Delete this message?")) return;
+    const ok = await askConfirm({
+      title: "Delete this message?",
+      message: "It is removed for everyone and can't be brought back.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
     try { await api.deleteMessage(id); load(); }
     catch (e) { setErr(e.message || "Couldn't delete."); }
   };
@@ -10377,7 +10489,13 @@ function StaffDirectoryCardInner({ admin }) {
   };
 
   const remove = async (id) => {
-    if (!confirm("Remove this contact from the directory?")) return;
+    const ok = await askConfirm({
+      title: "Remove this contact?",
+      message: "They are taken out of the staff directory.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
     try { await api.deleteStaffContact(id); load(); }
     catch (e) { setErr(e.message || "Couldn't remove."); }
   };
@@ -12207,7 +12325,7 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
       openPdf(q.number); // open the PDF straight away with the assigned number
       if (showPast) api.fetchQuotes().then(setPast).catch(() => {});
     } catch (e) {
-      alert("Could not save quote: " + (e.message || e) + "\n(Did you run supabase/quotes.sql?)");
+      showError({ title: "Couldn't save the quote", message: e.message || String(e), hint: "ask whoever runs the database to run supabase/quotes.sql." });
     } finally {
       setSaving(false);
     }
@@ -12216,69 +12334,78 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
   // Build a proper A4 quote document in a new window and open the print
   // dialog, where the user picks "Save as PDF" (built into every browser/phone).
   const openPdf = (number) => {
-    const rows = filledLines
+    const itemRows = filledLines
       .map(
-        (l) => `<tr>
+        (l, idx) => `<tr>
+          <td class="c n">${idx + 1}</td>
           <td>${escapeHtml(l.desc)}</td>
           <td class="c">${l.qty}</td>
           <td class="r">${Number(l.price).toLocaleString()}</td>
-          <td class="r">${lineTotal(l).toLocaleString()}</td>
+          <td class="r b">${lineTotal(l).toLocaleString()}</td>
         </tr>`
       )
       .join("");
-    const today = new Date().toLocaleDateString("en-KE", { day: "2-digit", month: "long", year: "numeric" });
+    const issued = new Date();
+    const validUntil = addDays(issued, 14);
+    const totalQty = filledLines.reduce((n, l) => n + (Number(l.qty) || 0), 0);
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>Quotation ${number || ""}</title>
 <style>
-  * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#1B2430; margin:0; padding:32px; }
-  .wrap { max-width: 720px; margin:0 auto; }
-  .head { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:3px solid ${shopAccent()}; padding-bottom:14px; }
-  .brand { font-size:24px; font-weight:800; text-transform:uppercase; letter-spacing:1px; color:#1B2430; }
-  .sub { color:#5A6472; font-size:12px; letter-spacing:2px; text-transform:uppercase; font-weight:700; }
-  .doc { text-align:right; }
-  .doc .t { font-size:20px; font-weight:800; color:${shopAccent()}; text-transform:uppercase; letter-spacing:2px; }
-  .doc .m { color:#5A6472; font-size:13px; margin-top:4px; }
-  .meta { display:flex; justify-content:space-between; margin:20px 0; font-size:14px; }
-  .meta .lbl { color:#5A6472; font-size:11px; text-transform:uppercase; letter-spacing:1px; }
-  table { width:100%; border-collapse:collapse; margin-top:8px; font-size:14px; }
-  th { background:#EEF2F6; text-align:left; padding:10px; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#5A6472; }
-  th.c, td.c { text-align:center; } th.r, td.r { text-align:right; }
-  td { padding:10px; border-bottom:1px solid #DEE3E9; }
-  .totals { margin-top:16px; margin-left:auto; width:280px; font-size:14px; }
-  .totals div { display:flex; justify-content:space-between; padding:6px 0; }
-  .totals .grand { border-top:2px solid #1B2430; margin-top:6px; padding-top:10px; font-size:18px; font-weight:800; color:${shopAccent()}; }
-  .foot { margin-top:40px; color:#5A6472; font-size:12px; border-top:1px solid #DEE3E9; padding-top:12px; }
-  .sign { margin-top:36px; display:flex; justify-content:space-between; font-size:13px; color:#5A6472; }
-  .sign span { border-top:1px solid #1B2430; padding-top:6px; width:200px; text-align:center; }
-  @media print { body { padding:0; } .wrap { max-width:none; } }
+  ${paperCss(shopAccent())}
+  ${docCss(shopAccent())}
 </style></head>
 <body><div class="wrap">
-  <div class="head">
-    <div>
-      <div class="sub">${escapeHtml(SHOP_INFO.eyebrow)}</div>
-      <div class="brand">${escapeHtml(SHOP_INFO.branch.name)}</div>
-    </div>
-    <div class="doc">
-      <div class="t">Quotation</div>
-      ${number ? `<div class="m">No. ${number}</div>` : ""}
-      <div class="m">${today}</div>
-    </div>
-  </div>
-  <div class="meta">
-    <div><div class="lbl">Quotation for</div><div><b>${escapeHtml(customer) || "—"}</b></div>${phone ? `<div>${escapeHtml(phone)}</div>` : ""}</div>
-  </div>
-  <table>
-    <thead><tr><th>Item / Description</th><th class="c">Qty</th><th class="r">Unit (KES)</th><th class="r">Amount (KES)</th></tr></thead>
-    <tbody>${rows}</tbody>
+  <table class="top"><tr>
+    <td>${shopBlock(SHOP_INFO)}</td>
+    <td class="docbox">
+      <div class="doct">Quotation</div>
+      ${number ? `<div class="docno">No. ${escapeHtml(number)}</div>` : ""}
+    </td>
+  </tr></table>
+
+  <table class="info"><tbody><tr>
+    <td>
+      <table class="box">
+        <tr><th colspan="2">Quotation for</th></tr>
+        <tr><td>Name</td><td class="b">${escapeHtml(customer) || "—"}</td></tr>
+        ${phone ? `<tr><td>Phone</td><td>${escapeHtml(phone)}</td></tr>` : ""}
+      </table>
+    </td>
+    <td>
+      <table class="box">
+        <tr><th colspan="2">Quotation details</th></tr>
+        <tr><td>Date</td><td>${longDate(issued)}</td></tr>
+        <tr><td>Valid until</td><td class="b">${longDate(validUntil)}</td></tr>
+        <tr><td>Prepared by</td><td>${escapeHtml(user || "Staff")}</td></tr>
+        <tr><td>Items</td><td>${filledLines.length} line(s) · ${totalQty} unit(s)</td></tr>
+      </table>
+    </td>
+  </tr></tbody></table>
+
+  <table class="items">
+    <thead><tr><th class="c">#</th><th>Item / Description</th><th class="c">Qty</th><th class="r">Unit (KES)</th><th class="r">Amount (KES)</th></tr></thead>
+    <tbody>${itemRows}</tbody>
   </table>
-  <div class="totals">
-    <div><span>Subtotal</span><span>KES ${subtotal.toLocaleString()}</span></div>
-    ${disc ? `<div><span>Discount</span><span>- KES ${disc.toLocaleString()}</span></div>` : ""}
-    <div class="grand"><span>Total</span><span>KES ${grand.toLocaleString()}</span></div>
-  </div>
-  <div class="sign"><span>Prepared by</span><span>Customer signature</span></div>
-  <div class="foot">Prices valid for 14 days. Thank you for your business · ${escapeHtml(SHOP_INFO.main.name)}.</div>
+
+  <table class="under"><tbody><tr>
+    <td></td>
+    <td><table class="box sums">
+      <tr><td>Subtotal</td><td class="r">${docKes(subtotal)}</td></tr>
+      ${disc ? `<tr><td>Discount</td><td class="r">- ${docKes(disc)}</td></tr>` : ""}
+      <tr class="grand"><td>Total</td><td class="r">${docKes(grand)}</td></tr>
+    </table></td>
+  </tr></tbody></table>
+
+  <div class="words"><b>Amount in words</b>${escapeHtml(amountInWords(grand))}</div>
+  <div class="terms"><b>Validity:</b> prices are held for 14 days, until ${longDate(validUntil)}.${SHOP_INFO.terms ? ` <b>Terms:</b> ${escapeHtml(SHOP_INFO.terms)}` : ""}</div>
+
+  <table class="sign"><tr>
+    <td><div class="line"></div>Prepared by: ${escapeHtml(user || "Staff")}</td>
+    <td><div class="line"></div>Customer signature &amp; date (to accept)</td>
+  </tr></table>
+
+  <div class="foot">${escapeHtml(SHOP_INFO.footer || "Thank you for your business.")}</div>
+  <div class="mainshop">${mainLine(SHOP_INFO)}</div>
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
@@ -12480,6 +12607,9 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   const [phone, setPhone] = useState(draft?.phone || "");
   const [discount, setDiscount] = useState(draft?.discount || "");
   const [method, setMethod] = useState("Cash");
+  /* M-PESA code / card slip / bank reference. It is printed on the paper so the
+     customer and the shop can both match it to the payment; it is not stored. */
+  const [payRef, setPayRef] = useState("");
   const [paid, setPaid] = useState("");
   const [lines, setLines] = useState(
     draft?.lines?.length ? draft.lines : [{ desc: "", qty: "1", price: "" }]
@@ -12727,7 +12857,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
      these same lines, so clearing them at save is a receipt that cannot be
      reprinted for the customer standing at the counter. */
   const resetForm = () => {
-    setCustomer(""); setPhone(""); setDiscount(""); setPaid(""); setMethod("Cash");
+    setCustomer(""); setPhone(""); setDiscount(""); setPaid(""); setMethod("Cash"); setPayRef("");
     setLines([{ desc: "", qty: "1", price: "" }]);
     setDocType("Receipt"); setCustomerType("Walk-in");
     setSavedNumber(""); setSavedSig("");
@@ -12780,7 +12910,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
          receipted, and offering it again is the fault this guards against. */
       setRecentSales(null);
     } catch (e) {
-      alert("Could not save receipt: " + (e.message || e) + "\n(Did you run supabase/receipts.sql?)");
+      showError({ title: "Couldn't save the receipt", message: e.message || String(e), hint: "ask whoever runs the database to run supabase/receipts.sql." });
     } finally {
       setSaving(false);
     }
@@ -12811,79 +12941,153 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     // A VAT sale is always titled "Tax Invoice"; otherwise use the chosen doc type.
     const docTitle = vatOn ? "Tax Invoice" : docType;
     const vatPct = Math.round(vatRate * 100);
+    const totalQty = filledLines.reduce((n, l) => n + (Number(l.qty) || 0), 0);
+    const itemRows = filledLines
+      .map(
+        (l, idx) => `<tr>
+          <td class="c n">${idx + 1}</td>
+          <td>${escapeHtml(l.desc)}</td>
+          <td class="c">${l.qty}</td>
+          ${isDelivery ? "" : `<td class="r">${Number(l.price).toLocaleString()}</td>
+          <td class="r b">${lineTotal(l).toLocaleString()}</td>`}
+        </tr>`
+      )
+      .join("");
+    const money = (n) => `KES ${Math.round(Number(n) || 0).toLocaleString()}`;
+    const totalsRows = isDelivery
+      ? `<tr class="grand"><td>Total items</td><td class="r">${totalQty}</td></tr>`
+      : `<tr><td>Subtotal</td><td class="r">${money(gross)}</td></tr>
+        ${disc ? `<tr><td>Discount</td><td class="r">- ${money(disc)}</td></tr>` : ""}
+        ${vatOn ? `<tr><td>${vatMode === "exclusive" ? "Amount (excl. VAT)" : "Taxable (excl. VAT)"}</td><td class="r">${money(netAmount)}</td></tr>
+        <tr><td>VAT ${vatPct}%</td><td class="r">${money(vat)}</td></tr>` : ""}
+        <tr class="grand"><td>Total${vatOn ? " (incl. VAT)" : ""}</td><td class="r">${money(grand)}</td></tr>`;
+    const payRows = isDelivery
+      ? ""
+      : `<table class="box pay">
+        <tr><th colspan="2">Payment</th></tr>
+        <tr><td>Method</td><td class="r b">${escapeHtml(method || "—")}</td></tr>
+        ${payRef.trim() ? `<tr><td>Reference</td><td class="r b">${escapeHtml(payRef.trim())}</td></tr>` : ""}
+        <tr><td>Amount paid</td><td class="r b">${money(paidNum)}</td></tr>
+        ${change ? `<tr><td>Change given</td><td class="r b">${money(change)}</td></tr>` : ""}
+        ${balance ? `<tr class="due"><td>Balance due</td><td class="r b">${money(balance)}</td></tr>` : `<tr class="ok"><td>Balance due</td><td class="r b">${money(0)}</td></tr>`}
+      </table>`;
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>${docTitle} ${number || ""}</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#1B2430; margin:0; padding:32px; }
-  .wrap { max-width: 720px; margin:0 auto; }
-  .head { text-align:center; border-bottom:3px solid ${shopAccent()}; padding-bottom:14px; }
-  .brand { font-size:26px; font-weight:800; text-transform:uppercase; letter-spacing:1px; color:#1B2430; }
-  .loc { font-size:13px; font-weight:600; text-transform:uppercase; letter-spacing:1px; color:${shopAccent()}; margin-top:2px; }
-  .tag { color:#1B2430; font-size:12px; font-weight:600; margin-top:5px; }
-  .makes { color:#5A6472; font-size:11px; margin-top:2px; }
-  .parts { color:#5A6472; font-size:11px; margin-top:1px; }
-  .contacts { color:#5A6472; font-size:12px; margin-top:5px; }
-  .doc { display:flex; justify-content:space-between; align-items:center; margin:18px 0; }
-  .doc .t { font-size:20px; font-weight:800; color:${shopAccent()}; text-transform:uppercase; letter-spacing:2px; }
-  .doc .m { color:#5A6472; font-size:13px; text-align:right; }
-  .meta { font-size:14px; margin-bottom:10px; }
-  .meta .lbl { color:#5A6472; font-size:11px; text-transform:uppercase; letter-spacing:1px; }
-  table { width:100%; border-collapse:collapse; margin-top:8px; font-size:14px; }
-  th { background:#EEF2F6; text-align:left; padding:10px; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#5A6472; }
-  th.c, td.c { text-align:center; } th.r, td.r { text-align:right; }
-  td { padding:10px; border-bottom:1px solid #DEE3E9; }
-  .totals { margin-top:16px; margin-left:auto; width:300px; font-size:14px; }
-  .totals div { display:flex; justify-content:space-between; padding:6px 0; }
-  .totals .grand { border-top:2px solid #1B2430; margin-top:6px; padding-top:10px; font-size:18px; font-weight:800; color:${shopAccent()}; }
-  .paidbox { margin-top:6px; background:#E6F6EF; border:1px solid #15926A; border-radius:8px; padding:8px 12px; }
-  .paidbox div { display:flex; justify-content:space-between; padding:3px 0; font-size:13px; }
-  .foot { margin-top:34px; color:#5A6472; font-size:12px; border-top:1px solid #DEE3E9; padding-top:12px; text-align:center; }
-  .mainshop { margin-top:8px; color:#5A6472; font-size:11px; text-align:center; }
-  .stamp { display:inline-block; margin-top:6px; border:3px solid ${stampColor}; color:${stampColor}; font-weight:800; font-size:20px; letter-spacing:3px; padding:4px 16px; border-radius:8px; transform:rotate(-4deg); text-transform:uppercase; }
-  .ctype { color:#5A6472; font-size:12px; margin-top:2px; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#1B2430; margin:0; padding:28px; font-size:13px; }
+  .wrap { max-width: 740px; margin:0 auto; }
+  table { width:100%; border-collapse:collapse; }
+  tr { break-inside: avoid; }
+  /* Top band: the shop on the left, what the paper is on the right. */
+  table.top { border-bottom:3px solid ${shopAccent()}; margin-bottom:12px; }
+  table.top td { vertical-align:top; padding:0 0 12px; }
+  .brand { font-size:24px; font-weight:800; text-transform:uppercase; letter-spacing:1px; line-height:1.1; }
+  .loc { font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:1px; color:${shopAccent()}; margin-top:3px; }
+  .small { color:#5A6472; font-size:11px; margin-top:3px; line-height:1.35; }
+  .tag { font-size:12px; font-weight:600; margin-top:4px; }
+  td.docbox { width:230px; text-align:right; }
+  .doct { font-size:22px; font-weight:800; color:${shopAccent()}; text-transform:uppercase; letter-spacing:2px; line-height:1.1; }
+  .docno { font-size:15px; font-weight:800; margin-top:4px; }
+  .stamp { display:inline-block; margin-top:8px; border:3px solid ${stampColor}; color:${stampColor}; font-weight:800; font-size:17px; letter-spacing:3px; padding:3px 14px; border-radius:8px; transform:rotate(-4deg); text-transform:uppercase; }
+  /* Two boxes side by side: who it is for, and the details of the paper. */
+  table.info { border-spacing:0; margin-bottom:14px; }
+  table.info > tbody > tr > td { width:50%; vertical-align:top; padding:0; }
+  table.info > tbody > tr > td:first-child { padding-right:6px; }
+  table.info > tbody > tr > td:last-child { padding-left:6px; }
+  table.box { border:1px solid #CBD3DC; border-radius:6px; overflow:hidden; }
+  table.box th { background:#EEF2F6; text-align:left; padding:6px 10px; font-size:10.5px; text-transform:uppercase; letter-spacing:1px; color:#5A6472; border-bottom:1px solid #CBD3DC; }
+  table.box td { padding:5px 10px; border-bottom:1px solid #EEF2F6; }
+  table.box tr:last-child td { border-bottom:none; }
+  table.box td:first-child { color:#5A6472; width:38%; }
+  .b { font-weight:700; }
+  /* The items. Every row is ruled, columns are lined up, and the heading row
+     repeats on each sheet if the list runs over. */
+  table.items { border:1px solid #CBD3DC; }
+  table.items thead { display: table-header-group; }
+  table.items th { background:${shopAccent()}; color:#fff; text-align:left; padding:8px 10px; font-size:10.5px; text-transform:uppercase; letter-spacing:1px; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  table.items td { padding:8px 10px; border-bottom:1px solid #DEE3E9; vertical-align:top; }
+  table.items tbody tr:nth-child(even) td { background:#F7F9FB; }
+  table.items td.n { color:#5A6472; width:34px; }
+  table.items th.c, table.items td.c { text-align:center; width:56px; }
+  table.items th.r, table.items td.r { text-align:right; white-space:nowrap; width:112px; }
+  /* Below the items: payment on the left, the sums on the right. */
+  table.under { margin-top:14px; }
+  table.under > tbody > tr > td { vertical-align:top; padding:0; width:50%; }
+  table.under > tbody > tr > td:first-child { padding-right:8px; }
+  table.under > tbody > tr > td:last-child { padding-left:8px; }
+  table.sums td { padding:6px 10px; border-bottom:1px solid #EEF2F6; }
+  table.sums td.r { text-align:right; white-space:nowrap; }
+  table.sums tr.grand td { border-top:2px solid #1B2430; border-bottom:none; padding-top:10px; font-size:17px; font-weight:800; color:${shopAccent()}; }
+  table.pay td.r { text-align:right; white-space:nowrap; }
+  table.pay tr.ok td { color:#15926A; } table.pay tr.due td { color:#DC3B2E; }
+  .summaryline { margin-top:10px; color:#5A6472; font-size:11.5px; }
+  /* Signatures: the two people who handled the goods and the money. */
+  table.sign { margin-top:26px; }
+  table.sign td { width:50%; padding:0 8px 0 0; vertical-align:bottom; font-size:11px; color:#5A6472; }
+  table.sign td:last-child { padding:0 0 0 8px; }
+  table.sign .line { border-bottom:1px solid #1B2430; height:30px; margin-bottom:4px; }
+  .foot { margin-top:20px; color:#5A6472; font-size:11.5px; border-top:1px solid #DEE3E9; padding-top:10px; text-align:center; }
+  .mainshop { margin-top:6px; color:#5A6472; font-size:10.5px; text-align:center; }
   @media print { body { padding:0; } .wrap { max-width:none; } }
+  ${docCss(shopAccent())}
 </style></head>
 <body><div class="wrap">
-  <div class="head">
-    <div class="brand">${escapeHtml(b.name)}</div>
-    ${b.location ? `<div class="loc">${escapeHtml(b.location)}</div>` : ""}
-    <div class="tag">${escapeHtml(b.tagline || "")}</div>
-    ${b.makes ? `<div class="makes">${escapeHtml(b.makes)}</div>` : ""}
-    ${b.parts ? `<div class="parts">in ${escapeHtml(b.parts)}</div>` : ""}
-    <div class="contacts"><b>Tel:</b> ${escapeHtml(b.phone || "")}</div>
-    ${emails ? `<div class="contacts">${emails}</div>` : ""}
-    ${vatOn && b.kraPin ? `<div class="contacts">PIN: ${escapeHtml(b.kraPin)}</div>` : ""}
-  </div>
-  <div class="doc">
-    <div>
-      <div class="t">${docTitle}</div>
+  <table class="top"><tr>
+    <td>
+      <div class="brand">${escapeHtml(b.name)}</div>
+      ${b.location ? `<div class="loc">${escapeHtml(b.location)}</div>` : ""}
+      ${b.tagline ? `<div class="tag">${escapeHtml(b.tagline)}</div>` : ""}
+      ${b.makes ? `<div class="small">${escapeHtml(b.makes)}</div>` : ""}
+      ${b.parts ? `<div class="small">in ${escapeHtml(b.parts)}</div>` : ""}
+      <div class="small"><b>Tel:</b> ${escapeHtml(b.phone || "")}${emails ? ` &nbsp;·&nbsp; ${emails}` : ""}</div>
+      ${vatOn && b.kraPin ? `<div class="small"><b>PIN:</b> ${escapeHtml(b.kraPin)}</div>` : ""}
+    </td>
+    <td class="docbox">
+      <div class="doct">${docTitle}</div>
+      ${number ? `<div class="docno">No. ${escapeHtml(number)}</div>` : ""}
       ${isDelivery ? "" : `<div class="stamp">${stamp}</div>`}
-    </div>
-    <div class="m">${number ? `No. ${escapeHtml(number)}<br>` : ""}${today}<br>Served by: ${escapeHtml(user || "Staff")}</div>
-  </div>
-  <div class="meta">
-    <div class="lbl">${isDelivery ? "Delivered to" : "Received from"}</div>
-    <div><b>${escapeHtml(customer) || "Walk-in customer"}</b>${phone ? ` — ${escapeHtml(phone)}` : ""}</div>
-    <div class="ctype">Customer: ${escapeHtml(customerType)}</div>
-  </div>
-  <table>
-    <thead><tr><th>Item / Description</th><th class="c">Qty</th>${isDelivery ? "" : `<th class="r">Unit (KES)</th><th class="r">Amount (KES)</th>`}</tr></thead>
-    <tbody>${rows}</tbody>
+    </td>
+  </tr></table>
+
+  <table class="info"><tbody><tr>
+    <td>
+      <table class="box">
+        <tr><th colspan="2">${isDelivery ? "Delivered to" : "Received from"}</th></tr>
+        <tr><td>Name</td><td class="b">${escapeHtml(customer) || "Walk-in customer"}</td></tr>
+        ${phone ? `<tr><td>Phone</td><td>${escapeHtml(phone)}</td></tr>` : ""}
+        <tr><td>Customer type</td><td>${escapeHtml(customerType)}</td></tr>
+      </table>
+    </td>
+    <td>
+      <table class="box">
+        <tr><th colspan="2">Document details</th></tr>
+        <tr><td>Date</td><td>${today}</td></tr>
+        <tr><td>Served by</td><td>${escapeHtml(user || "Staff")}</td></tr>
+        <tr><td>Items</td><td>${filledLines.length} line(s) · ${totalQty} unit(s)</td></tr>
+      </table>
+    </td>
+  </tr></tbody></table>
+
+  <table class="items">
+    <thead><tr><th class="c">#</th><th>Item / Description</th><th class="c">Qty</th>${isDelivery ? "" : `<th class="r">Unit (KES)</th><th class="r">Amount (KES)</th>`}</tr></thead>
+    <tbody>${itemRows}</tbody>
   </table>
-  ${isDelivery ? `<div class="totals"><div class="grand"><span>Total items</span><span>${filledLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)}</span></div></div>
-  <div class="foot" style="margin-top:24px;text-align:left;border:none;">Received the above goods in good order:<br><br>Name: __________________________  Sign: __________________________</div>` : `<div class="totals">
-    <div><span>Subtotal</span><span>KES ${gross.toLocaleString()}</span></div>
-    ${disc ? `<div><span>Discount</span><span>- KES ${disc.toLocaleString()}</span></div>` : ""}
-    ${vatOn ? `<div><span>${vatMode === "exclusive" ? "Amount (excl. VAT)" : "Taxable (excl. VAT)"}</span><span>KES ${Math.round(netAmount).toLocaleString()}</span></div>
-    <div><span>VAT ${vatPct}%</span><span>KES ${Math.round(vat).toLocaleString()}</span></div>` : ""}
-    <div class="grand"><span>Total${vatOn ? " (incl. VAT)" : ""}</span><span>KES ${Math.round(grand).toLocaleString()}</span></div>
-    <div class="paidbox">
-      <div><span>Paid (${escapeHtml(method || "—")})</span><span>KES ${paidNum.toLocaleString()}</span></div>
-      ${change ? `<div><span>Change</span><span>KES ${change.toLocaleString()}</span></div>` : ""}
-      ${balance ? `<div><span>Balance due</span><span>KES ${balance.toLocaleString()}</span></div>` : ""}
-    </div>
-  </div>`}
+
+  <table class="under"><tbody><tr>
+    <td>${payRows}</td>
+    <td><table class="box sums">${totalsRows}</table></td>
+  </tr></tbody></table>
+
+  ${isDelivery
+    ? `<div class="summaryline">Received the above goods in good order.</div>`
+    : `<div class="words"><b>Amount in words</b>${escapeHtml(amountInWords(grand))}</div>
+  ${SHOP_INFO.terms ? `<div class="terms"><b>Terms:</b> ${escapeHtml(SHOP_INFO.terms)}</div>` : ""}`}
+  <table class="sign"><tr>
+    <td><div class="line"></div>Issued by: ${escapeHtml(user || "Staff")}</td>
+    <td><div class="line"></div>${isDelivery ? "Received by (name &amp; sign)" : "Customer signature"}</td>
+  </tr></table>
+
   <div class="foot">${escapeHtml(SHOP_INFO.footer || "")}</div>
   <div class="mainshop">A branch reporting to ${mainContacts}</div>
 </div>
@@ -12942,7 +13146,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
       />
 
       {showPast ? (
-        <PastReceipts past={past} />
+        <PastReceipts past={past} user={user} />
       ) : (
       <>
       {/* What actually happened, rather than what used to be claimed. The figures
@@ -13478,6 +13682,19 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
           />
         </Field>
       </div>
+      {method !== "Cash" && method !== "Credit (unpaid)" && (
+        <div className="mt-3">
+          <Field label={method === "M-PESA" ? "M-PESA code (printed on the receipt)" : "Reference (printed on the receipt)"}>
+            <input
+              value={payRef}
+              onChange={(e) => setPayRef(e.target.value.toUpperCase())}
+              placeholder={method === "M-PESA" ? "e.g. SHK4X7ABCD" : "Slip / transfer reference"}
+              className={inputCls}
+              autoCapitalize="characters"
+            />
+          </Field>
+        </div>
+      )}
 
       {(change > 0 || balance > 0) && (
         <div className={`rounded-md p-3 mb-2 text-sm font-semibold flex items-center justify-between ${change > 0 ? "bg-[#E6F6EF] text-[#15926A] border border-[#15926A]" : "bg-[#FBEAE8] text-[#DC3B2E] border border-[#DC3B2E]"}`}>
@@ -13518,18 +13735,70 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
 }
 
 /* Read-only list of previously issued receipts. */
-function PastReceipts({ past }) {
+function PastReceipts({ past, user }) {
+  /* Two papers hang off the receipt list:
+       - the Z-report, which closes a day (every receipt of the chosen day, by
+         payment method, with a cash-count box), and
+       - the return slip, which is raised against one receipt: pick what came
+         back, say why, print. It is a record only — it does not restock the goods
+         or change the receipt. */
+  const [day, setDay] = useState(() => dayKey(Date.now()));
+  const [returning, setReturning] = useState(null); // receipt id with its return panel open
+  const [qtys, setQtys] = useState({});
+  const [reason, setReason] = useState("");
+  const [refundMethod, setRefundMethod] = useState("Cash");
+  const [amountText, setAmountText] = useState("");
+
+  const dayCount = receiptsOfDay(past, day).length;
+  const openZ = () =>
+    openDocument(zReportHtml({ info: SHOP_INFO, accent: shopAccent(), receipts: past, day, user }), { title: `Z-Report ${day}` });
+
+  const startReturn = (r) => {
+    if (returning === r.id) { setReturning(null); return; }
+    setReturning(r.id); setQtys({}); setReason(""); setRefundMethod("Cash"); setAmountText("");
+  };
+  const picked = (r) =>
+    r.lines.map((l, i) => ({ desc: l.desc, price: l.price, qty: Math.min(Number(qtys[i]) || 0, Number(l.qty) || 0) })).filter((l) => l.qty > 0);
+  const printReturn = (r) => {
+    const items = picked(r);
+    if (!items.length) return;
+    const worth = items.reduce((n, l) => n + l.qty * Number(l.price), 0);
+    const amount = amountText.trim() !== "" ? Number(amountText) || 0 : worth;
+    openDocument(
+      refundSlipHtml({ info: SHOP_INFO, accent: "#B45309", receipt: r, items, amount, reason: reason.trim(), method: refundMethod, user }),
+      { title: `Return Slip ${r.number || ""}` }
+    );
+  };
+
   if (past.length === 0) {
     return <div className="text-[#5A6472] text-sm py-8 text-center">No receipts issued yet.</div>;
   }
   return (
     <div className="space-y-2">
+      <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3 flex items-center gap-2 flex-wrap">
+        <div className="text-[11px] font-bold uppercase tracking-widest text-[#5A6472] w-full">End of day — Z-report</div>
+        <input
+          type="date" value={day} max={dayKey(Date.now())}
+          onChange={(e) => setDay(e.target.value || dayKey(Date.now()))}
+          className="border border-[#DEE3E9] rounded-md px-2 py-1.5 text-sm text-[#1B2430] bg-white"
+        />
+        <span className="text-xs text-[#5A6472] flex-1">{dayCount} receipt(s) that day</span>
+        <button
+          onClick={openZ}
+          className="bg-[#2563EB] text-white text-xs font-bold uppercase tracking-wide rounded-md px-3 py-2 flex items-center gap-1.5 active:scale-[0.99]"
+        >
+          <Printer size={13} /> Z-report
+        </button>
+      </div>
       {past.map((r) => {
         const stampCls = r.stamp === "ON CREDIT"
           ? "bg-[#DC3B2E22] text-[#DC3B2E]"
           : r.stamp === "DISCOUNTED"
           ? "bg-[#B4530922] text-[#B45309]"
           : "bg-[#15926A22] text-[#15926A]";
+        const isOpen = returning === r.id;
+        const items = isOpen ? picked(r) : [];
+        const worth = items.reduce((n, l) => n + l.qty * Number(l.price), 0);
         return (
         <div key={r.id} className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3">
           <div className="flex items-center justify-between gap-2">
@@ -13555,6 +13824,67 @@ function PastReceipts({ past }) {
             <span>{r.lines.length} item(s){r.method ? ` · ${r.method}` : ""}{r.phone ? ` · ${r.phone}` : ""}</span>
             <span>{fmtDateTime(r.ts)}</span>
           </div>
+          {r.docType !== "Delivery Note" && r.lines.length > 0 && (
+            <div className="mt-2 flex justify-end gap-2">
+              <button
+                onClick={() => openDocument(duplicateReceiptHtml({ info: SHOP_INFO, accent: shopAccent(), receipt: r, user }), { title: `${r.docType || "Receipt"} ${r.number || ""} copy` })}
+                className="text-[#5A6472] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]"
+              >
+                <Printer size={12} /> Reprint copy
+              </button>
+              <button
+                onClick={() => startReturn(r)}
+                className="text-[#B45309] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]"
+              >
+                <RotateCcw size={12} /> {isOpen ? "Close" : "Return / refund"}
+              </button>
+            </div>
+          )}
+          {isOpen && (
+            <div className="mt-2 border-t border-[#DEE3E9] pt-3 space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-[#5A6472]">What came back</div>
+              {r.lines.map((l, i) => (
+                <div key={i} className="flex items-center gap-2 text-sm">
+                  <span className="flex-1 min-w-0 truncate text-[#1B2430]">{l.desc}</span>
+                  <span className="text-xs text-[#5A6472] whitespace-nowrap">bought {l.qty} × {Number(l.price).toLocaleString()}</span>
+                  <input
+                    type="number" min="0" max={l.qty} inputMode="numeric"
+                    value={qtys[i] ?? ""} placeholder="0"
+                    onChange={(e) => setQtys({ ...qtys, [i]: e.target.value })}
+                    className="w-14 border border-[#DEE3E9] rounded-md px-2 py-1 text-sm text-center bg-white"
+                  />
+                </div>
+              ))}
+              <input
+                value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason for return"
+                className="w-full border border-[#DEE3E9] rounded-md px-2.5 py-2 text-sm bg-white"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={refundMethod} onChange={(e) => setRefundMethod(e.target.value)}
+                  className="flex-1 border border-[#DEE3E9] rounded-md px-2 py-2 text-sm bg-white"
+                >
+                  <option>Cash</option><option>M-PESA</option><option>Bank transfer</option><option>Credit note</option><option>Exchange</option>
+                </select>
+                <input
+                  type="number" min="0" inputMode="numeric" value={amountText}
+                  onChange={(e) => setAmountText(e.target.value)}
+                  placeholder={worth ? `Refund ${worth.toLocaleString()}` : "Refund (KES)"}
+                  className="flex-1 border border-[#DEE3E9] rounded-md px-2.5 py-2 text-sm bg-white"
+                />
+              </div>
+              <div className="text-[11px] text-[#5A6472]">
+                Leave the refund blank to use the receipt prices; type an amount if the sale had a discount. This prints a record — it does not put the goods back in stock.
+              </div>
+              <button
+                onClick={() => printReturn(r)}
+                disabled={items.length === 0}
+                className="w-full bg-[#B45309] text-white font-bold uppercase tracking-wide rounded-md py-2.5 flex items-center justify-center gap-2 disabled:opacity-40 active:scale-[0.99]"
+              >
+                <Printer size={15} /> Print return slip
+              </button>
+            </div>
+          )}
         </div>
         );
       })}
@@ -13597,7 +13927,7 @@ export function CreditAccountsTab({ user, admin }) {
       setAdding(false);
       load();
     } catch (e) {
-      alert("Could not add account: " + (e.message || e) + "\n(Did you run supabase/credit_accounts.sql?)");
+      showError({ title: "Couldn't add the account", message: e.message || String(e), hint: "ask whoever runs the database to run supabase/credit_accounts.sql." });
     }
   };
 
@@ -13670,8 +14000,8 @@ export function CreditAccountsTab({ user, admin }) {
       ) : (
         <div className="space-y-2">
           {accounts.map((a) => (
+            <React.Fragment key={a.id}>
             <button
-              key={a.id}
               onClick={() => setOpenId(a.id)}
               className="w-full text-left bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3 hover:border-[#2563EB] transition-colors"
             >
@@ -13688,6 +14018,18 @@ export function CreditAccountsTab({ user, admin }) {
                 <span>{a.balance > 0 ? "Owes us" : "Settled"}</span>
               </div>
             </button>
+            {a.balance > 0 && a.phone && (
+              <div className="-mt-1 mb-1 flex justify-end">
+                <a
+                  href={reminderLink(a.phone, reminderMessage({ shop: SHOP_INFO.branch.name, name: a.name, contact: a.contact, balance: a.balance }))}
+                  target="_blank" rel="noopener noreferrer"
+                  className="text-[#15926A] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]"
+                >
+                  <MessageCircle size={12} /> Remind on WhatsApp
+                </a>
+              </div>
+            )}
+            </React.Fragment>
           ))}
         </div>
       )}
@@ -13727,59 +14069,95 @@ function CreditStatement({ account, user, admin, onBack, onChanged }) {
       loadTxns();
       onChanged && onChanged();
     } catch (e) {
-      alert("Could not save: " + (e.message || e));
+      showError({ title: "Couldn't save", message: e.message || String(e) });
     } finally {
       setBusy(false);
     }
   };
 
   // Printable A4 statement of the whole account.
+  /* The reminder knows how old the oldest unpaid money is, so it can say "more
+     than 60 days" instead of only quoting a balance. */
+  const reminderUrl = () =>
+    reminderLink(
+      account.phone,
+      reminderMessage({
+        shop: SHOP_INFO.branch.name, name: account.name, contact: account.contact,
+        balance: account.balance, older: oldestBucket(agingOf(txns, account.balance)),
+      })
+    );
   const printStatement = () => {
-    const b = SHOP_INFO.branch, m = SHOP_INFO.main;
-    const today = new Date().toLocaleString("en-KE", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
-    const rows = txns.slice().reverse().map((t) => `<tr>
-        <td>${new Date(t.ts).toLocaleDateString("en-KE", { day: "2-digit", month: "short", year: "numeric" })}</td>
+    const now = new Date();
+    const list = txns.slice().sort((x, y) => new Date(x.ts) - new Date(y.ts));
+    const charged = list.filter((t) => t.kind === "charge").reduce((n, t) => n + t.amount, 0);
+    const paidIn = list.filter((t) => t.kind === "payment").reduce((n, t) => n + t.amount, 0);
+    const owing = account.balance > 0;
+    const rows = list.map((t, idx) => `<tr>
+        <td class="c n">${idx + 1}</td>
+        <td class="nw">${shortDate(t.ts)}</td>
         <td>${t.kind === "charge" ? "Goods taken" : "Payment"}${t.description ? " — " + escapeHtml(t.description) : ""}${t.reference ? " (" + escapeHtml(t.reference) + ")" : ""}</td>
-        <td class="r">${t.kind === "charge" ? "KES " + t.amount.toLocaleString() : ""}</td>
-        <td class="r">${t.kind === "payment" ? "KES " + t.amount.toLocaleString() : ""}</td>
-        <td class="r">KES ${t.balanceAfter.toLocaleString()}</td>
+        <td class="r">${t.kind === "charge" ? t.amount.toLocaleString() : ""}</td>
+        <td class="r ok">${t.kind === "payment" ? t.amount.toLocaleString() : ""}</td>
+        <td class="r b">${t.balanceAfter.toLocaleString()}</td>
       </tr>`).join("");
     const html = `<!doctype html><html><head><meta charset="utf-8"><title>Statement — ${escapeHtml(account.name)}</title>
 <style>
-  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1B2430;margin:0;padding:32px;}
-  .wrap{max-width:760px;margin:0 auto;}
-  .head{text-align:center;border-bottom:3px solid ${shopAccent()};padding-bottom:12px;}
-  .brand{font-size:24px;font-weight:800;text-transform:uppercase;letter-spacing:1px;}
-  .contacts{color:#5A6472;font-size:12px;margin-top:4px;}
-  .doc{display:flex;justify-content:space-between;align-items:center;margin:16px 0;}
-  .doc .t{font-size:18px;font-weight:800;color:${shopAccent()};text-transform:uppercase;letter-spacing:2px;}
-  .doc .m{color:#5A6472;font-size:12px;text-align:right;}
-  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px;}
-  th{background:#EEF2F6;text-align:left;padding:8px;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#5A6472;}
-  th.r,td.r{text-align:right;}
-  td{padding:8px;border-bottom:1px solid #DEE3E9;}
-  .bal{margin-top:16px;text-align:right;font-size:18px;font-weight:800;color:${account.balance > 0 ? "#DC3B2E" : "#15926A"};}
-  .foot{margin-top:28px;color:#5A6472;font-size:11px;border-top:1px solid #DEE3E9;padding-top:10px;text-align:center;}
-  @media print{body{padding:0;}.wrap{max-width:none;}}
+  ${paperCss(shopAccent())}
+  ${docCss(shopAccent())}
+  .chips { margin:0 0 14px; }
+  .chip { flex:1; }
 </style></head>
 <body><div class="wrap">
-  <div class="head">
-    <div class="brand">${escapeHtml(b.name)}</div>
-    <div class="contacts">${b.location ? escapeHtml(b.location) : ""}${b.phone ? " · Tel: " + escapeHtml(b.phone) : ""}${b.email ? " · " + escapeHtml(b.email) : ""}</div>
+  <table class="top"><tr>
+    <td>${shopBlock(SHOP_INFO)}</td>
+    <td class="docbox">
+      <div class="doct">Account Statement</div>
+      <div class="docno">${longDate(now)}</div>
+    </td>
+  </tr></table>
+
+  <table class="info"><tbody><tr>
+    <td>
+      <table class="box">
+        <tr><th colspan="2">Account</th></tr>
+        <tr><td>Name</td><td class="b">${escapeHtml(account.name)}</td></tr>
+        ${account.contact ? `<tr><td>Contact</td><td>${escapeHtml(account.contact)}</td></tr>` : ""}
+        ${account.phone ? `<tr><td>Phone</td><td>${escapeHtml(account.phone)}</td></tr>` : ""}
+      </table>
+    </td>
+    <td>
+      <table class="box">
+        <tr><th colspan="2">Statement details</th></tr>
+        <tr><td>Printed</td><td>${longDate(now)}</td></tr>
+        ${list.length ? `<tr><td>Covers</td><td>${escapeHtml(periodOf(list))}</td></tr>` : ""}
+        <tr><td>Entries</td><td>${list.length}</td></tr>
+        <tr><td>Prepared by</td><td>${escapeHtml(user || "Staff")}</td></tr>
+      </table>
+    </td>
+  </tr></tbody></table>
+
+  <div class="chips">
+    <div class="chip"><div class="k">Goods taken</div><div class="v">${docKes(charged)}</div></div>
+    <div class="chip good"><div class="k">Paid</div><div class="v" style="color:#15926A">${docKes(paidIn)}</div></div>
+    <div class="chip ${owing ? "bad" : "good"}"><div class="k">${owing ? "Balance owing" : "Balance"}</div><div class="v" style="color:${owing ? "#DC3B2E" : "#15926A"}">${docKes(account.balance)}</div></div>
   </div>
-  <div class="doc">
-    <div class="t">Account Statement</div>
-    <div class="m">${today}<br>Prepared by: ${escapeHtml(user || "Staff")}</div>
-  </div>
-  <div style="font-size:14px;margin-bottom:8px;">
-    <b>${escapeHtml(account.name)}</b>${account.contact ? " — " + escapeHtml(account.contact) : ""}${account.phone ? " · " + escapeHtml(account.phone) : ""}
-  </div>
-  <table>
-    <thead><tr><th>Date</th><th>Detail</th><th class="r">Charge</th><th class="r">Paid</th><th class="r">Balance</th></tr></thead>
-    <tbody>${rows || `<tr><td colspan="5" style="text-align:center;color:#5A6472;padding:24px;">No transactions yet.</td></tr>`}</tbody>
+
+  <table class="items">
+    <thead><tr><th class="c">#</th><th>Date</th><th>Detail</th><th class="r">Charge (KES)</th><th class="r">Paid (KES)</th><th class="r">Balance (KES)</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="6" style="text-align:center;color:#5A6472;padding:24px;">No transactions yet.</td></tr>`}</tbody>
   </table>
-  <div class="bal">Balance owing: KES ${account.balance.toLocaleString()}</div>
-  <div class="foot">A branch reporting to ${escapeHtml(m.name)}${m.phone ? " · " + escapeHtml(m.phone) : ""}</div>
+
+  ${owing ? ageingHtml(agingOf(list, account.balance)) : ""}
+  ${owing ? `<div class="words"><b>Balance in words</b>${escapeHtml(amountInWords(account.balance))}</div>
+  <div class="terms">Please settle the balance owing of <b>${docKes(account.balance)}</b> at your earliest convenience. If anything on this statement looks wrong, tell us and we will check it against our records.</div>` : `<div class="terms">This account is settled. Thank you.</div>`}
+
+  <table class="sign"><tr>
+    <td><div class="line"></div>Prepared by: ${escapeHtml(user || "Staff")}</td>
+    <td><div class="line"></div>Customer acknowledgment &amp; date</td>
+  </tr></table>
+
+  <div class="foot">${escapeHtml(SHOP_INFO.footer || "Thank you for your business.")}</div>
+  <div class="mainshop">${mainLine(SHOP_INFO)}</div>
 </div>
 <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
 </body></html>`;
@@ -13789,24 +14167,36 @@ function CreditStatement({ account, user, admin, onBack, onChanged }) {
   // Small printable slip for a single charge/payment just recorded.
   const printSlip = (t) => {
     const b = SHOP_INFO.branch;
-    const today = new Date().toLocaleString("en-KE", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+    const today = longDateTime(new Date());
     const isPay = t.kind === "payment";
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${isPay ? "Payment" : "Credit"} slip</title>
+    const tone = isPay ? "#15926A" : "#DC3B2E";
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${isPay ? "Payment" : "Credit"} slip — ${escapeHtml(account.name)}</title>
 <style>
   body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1B2430;margin:0;padding:28px;}
   .wrap{max-width:420px;margin:0 auto;}
-  .brand{font-size:20px;font-weight:800;text-transform:uppercase;text-align:center;letter-spacing:1px;border-bottom:2px solid ${shopAccent()};padding-bottom:10px;}
-  .t{font-size:16px;font-weight:800;color:${isPay ? "#15926A" : "#DC3B2E"};text-transform:uppercase;letter-spacing:2px;text-align:center;margin:14px 0;}
-  .row{display:flex;justify-content:space-between;padding:6px 0;font-size:14px;border-bottom:1px dashed #DEE3E9;}
+  .brand{font-size:20px;font-weight:800;text-transform:uppercase;text-align:center;letter-spacing:1px;border-bottom:2px solid ${shopAccent()};padding-bottom:8px;}
+  .contact{color:#5A6472;font-size:11px;text-align:center;margin:6px 0 0;line-height:1.4;}
+  .t{font-size:16px;font-weight:800;color:${tone};text-transform:uppercase;letter-spacing:2px;text-align:center;margin:14px 0 6px;}
+  .stamp{display:block;width:max-content;margin:0 auto 10px;border:2px solid ${tone};color:${tone};font-weight:800;font-size:12px;letter-spacing:3px;padding:2px 12px;border-radius:6px;text-transform:uppercase;}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;font-size:14px;border-bottom:1px dashed #DEE3E9;}
+  .row span:last-child{text-align:right;}
   .lbl{color:#5A6472;}
   .big{font-size:20px;font-weight:800;}
-  .foot{margin-top:20px;color:#5A6472;font-size:11px;text-align:center;}
+  .words{margin-top:10px;padding:7px 10px;border:1px dashed #CBD3DC;border-radius:6px;font-size:12px;background:#F7F9FB;}
+  .words b{color:#5A6472;font-size:10px;text-transform:uppercase;letter-spacing:1px;display:block;margin-bottom:2px;}
+  .sig{margin-top:26px;display:flex;gap:16px;font-size:11px;color:#5A6472;}
+  .sig div{flex:1;} .sig .line{border-bottom:1px solid #1B2430;height:26px;margin-bottom:4px;}
+  .foot{margin-top:18px;color:#5A6472;font-size:11px;text-align:center;}
   @media print{body{padding:0;}}
+  ${docCss(shopAccent())}
 </style></head>
 <body><div class="wrap">
   <div class="brand">${escapeHtml(b.name)}</div>
+  <div class="contact">${[b.location, b.phone ? "Tel: " + b.phone : "", b.email].filter(Boolean).map(escapeHtml).join(" · ")}</div>
   <div class="t">${isPay ? "Payment Received" : "Goods on Credit"}</div>
-  <div class="row"><span class="lbl">Account</span><span>${escapeHtml(account.name)}</span></div>
+  <span class="stamp">${isPay ? "Received" : "On credit"}</span>
+  <div class="row"><span class="lbl">Account</span><span><b>${escapeHtml(account.name)}</b></span></div>
+  ${account.phone ? `<div class="row"><span class="lbl">Phone</span><span>${escapeHtml(account.phone)}</span></div>` : ""}
   <div class="row"><span class="lbl">Date</span><span>${today}</span></div>
   ${t.description ? `<div class="row"><span class="lbl">Detail</span><span>${escapeHtml(t.description)}</span></div>` : ""}
   ${isPay ? `<div class="row"><span class="lbl">Method</span><span>${escapeHtml(t.method || "—")}</span></div>` : ""}
@@ -13814,6 +14204,8 @@ function CreditStatement({ account, user, admin, onBack, onChanged }) {
   <div class="row"><span class="lbl">${isPay ? "Amount paid" : "Amount taken"}</span><span class="big">KES ${t.amount.toLocaleString()}</span></div>
   <div class="row"><span class="lbl">Balance now</span><span class="big">KES ${t.balanceAfter.toLocaleString()}</span></div>
   <div class="row"><span class="lbl">Served by</span><span>${escapeHtml(t.by || "Staff")}</span></div>
+  <div class="words"><b>Amount in words</b>${escapeHtml(amountInWords(t.amount))}</div>
+  <div class="sig"><div><div class="line"></div>Served by</div><div><div class="line"></div>${isPay ? "Paid by" : "Received by (name &amp; sign)"}</div></div>
   <div class="foot">Thank you. Keep this slip as your record.</div>
 </div>
 <script>window.onload=function(){setTimeout(function(){window.print();},250);};</script>
@@ -13904,9 +14296,19 @@ function CreditStatement({ account, user, admin, onBack, onChanged }) {
 
       <div className="flex items-center justify-between mb-2">
         <div className="text-[#2563EB] text-[11px] font-bold tracking-[0.2em] uppercase">Statement</div>
-        <button onClick={printStatement} className="text-[#5A6472] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]">
-          <Printer size={12} /> Print statement
-        </button>
+        <div className="flex items-center gap-2">
+          {account.balance > 0 && account.phone && (
+            <a
+              href={reminderUrl()} target="_blank" rel="noopener noreferrer"
+              className="text-[#15926A] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]"
+            >
+              <MessageCircle size={12} /> Remind
+            </a>
+          )}
+          <button onClick={printStatement} className="text-[#5A6472] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]">
+            <Printer size={12} /> Print statement
+          </button>
+        </div>
       </div>
 
       {txns.length === 0 ? (
@@ -13987,13 +14389,20 @@ export function TransfersTab({ items, user, admin }) {
          Postgres message — and let the screen redraw as the setup notice. */
       const s = setupFor(e, "transfers");
       if (s) { setLastErr(e); setSetup(s); setAdding(false); return; }
-      alert("Could not save transfer: " + (e.message || e));
+      showError({ title: "Couldn't save the transfer", message: e.message || String(e) });
     }
   };
 
   const remove = async (id) => {
-    if (!confirm("Delete this transfer record?")) return;
-    try { await api.deleteTransfer(id); load(); } catch (e) { alert(e.message || String(e)); }
+    const ok = await askConfirm({
+      title: "Delete this transfer record?",
+      message: "The record is removed from the list.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try { await api.deleteTransfer(id); load(); }
+    catch (e) { showError({ title: "Couldn't delete the transfer", message: e.message || String(e) }); }
   };
 
   return (
@@ -14115,6 +14524,327 @@ export function TransfersTab({ items, user, admin }) {
             );
           })}
         </div>
+      )}
+      </>
+      )}
+    </div>
+  );
+}
+
+/* ======================= CUSTOMER REQUESTS =======================
+   What people ask for when they walk in. One tap-fast line per ask — what they
+   wanted, whether the shop had it — and a ranking of the most-asked things, with the
+   ones the shop did NOT have pulled out, because those are the sales that walked
+   away. A notebook only: it never touches stock counts. Logic lives in
+   lib/requests.js; the table is public.customer_requests (api.js, supabase/customer_requests.sql). */
+export function RequestsTab({ items = [], user, admin }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  /* Set when the table has never been created — see src/SetupNotice.jsx. Not an
+     error, so kept apart from `err`. */
+  const [setup, setSetup] = useState(null);
+  const [lastErr, setLastErr] = useState(null);
+  const [text, setText] = useState("");
+  const [outcome, setOutcome] = useState("none");
+  const [touched, setTouched] = useState(false); // staff picked an outcome themselves
+  const [more, setMore] = useState(false);
+  const [car, setCar] = useState("");
+  const [phone, setPhone] = useState("");
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState("");
+  const [days, setDays] = useState(30);
+  const [onlyMissed, setOnlyMissed] = useState(false);
+  const [shown, setShown] = useState(15);
+
+  const load = () =>
+    api.fetchCustomerRequests()
+      .then((r) => { setRows(r); setErr(""); setSetup(null); })
+      .catch((e) => {
+        const s = setupFor(e, "customer_requests");
+        setLastErr(e);
+        setSetup(s);
+        setErr(s ? "" : e.message || String(e));
+      })
+      .finally(() => setLoading(false));
+
+  useEffect(() => {
+    load();
+    return api.subscribeCustomerRequests(load);
+  }, []);
+
+  const matches = useMemo(() => matchStock(text, items), [text, items]);
+  const stockNote = stockLine(matches);
+  const inStock = matches.some((m) => Number(m.qty || 0) > 0);
+
+  // Until staff choose, the outcome follows what the shelf says.
+  useEffect(() => {
+    if (!touched) setOutcome(text.trim() && inStock ? "sold" : "none");
+  }, [text, inStock, touched]);
+
+  const ranked = useMemo(
+    () => rankRequests(rows, { sinceDays: days, onlyMissed }),
+    [rows, days, onlyMissed]
+  );
+  const totalAsks = useMemo(() => rankRequests(rows, { sinceDays: days }).reduce((s, g) => s + g.count, 0), [rows, days]);
+  const missedAsks = useMemo(() => rankRequests(rows, { sinceDays: days }).reduce((s, g) => s + g.missed, 0), [rows, days]);
+
+  const suggestions = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    for (const g of rankRequests(rows)) { if (g.label && !seen.has(g.label)) { seen.add(g.label); out.push(g.label); } }
+    for (const it of items.slice(0, 200)) {
+      const n = it.name || [it.brand, it.model, it.series].filter(Boolean).join(" ");
+      if (n && !seen.has(n)) { seen.add(n); out.push(n); }
+    }
+    return out.slice(0, 300);
+  }, [rows, items]);
+
+  const record = async (row) => {
+    setSaving(true);
+    try {
+      await api.addCustomerRequest(row, user);
+      await load();
+      setFlash("Recorded");
+      setTimeout(() => setFlash(""), 1800);
+      return true;
+    } catch (e) {
+      const s = setupFor(e, "customer_requests");
+      if (s) { setLastErr(e); setSetup(s); return false; }
+      showError({ title: "Couldn't record that", message: e.message || String(e) });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const save = async () => {
+    if (!text.trim()) return;
+    const ok = await record({ text, outcome, car, phone, note });
+    if (ok) { setText(""); setCar(""); setPhone(""); setNote(""); setTouched(false); setMore(false); }
+  };
+
+  // "Asked again" for something already on the board: one tap, no typing.
+  const again = (g) => {
+    const has = matchStock(g.label, items).some((m) => Number(m.qty || 0) > 0);
+    record({ text: g.label, outcome: has ? "sold" : "none", car: g.car });
+  };
+
+  const remove = async (r) => {
+    const ok = await askConfirm({
+      title: "Delete this line?",
+      message: `"${r.text}" is taken out of the count.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    try { await api.deleteCustomerRequest(r.id); load(); }
+    catch (e) { showError({ title: "Couldn't delete it", message: e.message || String(e) }); }
+  };
+
+  const badge = {
+    sold: "bg-[#15926A22] text-[#15926A]",
+    had: "bg-[#2E86DE22] text-[#2E86DE]",
+    none: "bg-[#DC3B2E22] text-[#DC3B2E]",
+  };
+  const label = Object.fromEntries(REQUEST_OUTCOMES.map((o) => [o.key, o.label]));
+
+  return (
+    <div className="bp-fade-up">
+      <SectionTitle eyebrow="What customers ask for at the counter" title="Customer Requests" />
+
+      {setup ? (
+        <SetupNotice step={setup} admin={admin} error={lastErr} />
+      ) : (
+      <>
+
+      {err && (
+        <div className="bg-[#FBEAE8] border border-[#DC3B2E] text-[#DC3B2E] rounded-md p-3 mb-4 text-xs flex items-start gap-2">
+          <AlertTriangle size={14} className="mt-0.5 shrink-0" /> Couldn't load requests — {err}
+        </div>
+      )}
+
+      {/* ---- record one ---- */}
+      <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-4 mb-4 space-y-3">
+        <Field label="What did the customer ask for?">
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") save(); }}
+            list="request-suggestions"
+            placeholder="e.g. Toyota Premio headlight"
+            className={inputCls}
+          />
+          <datalist id="request-suggestions">
+            {suggestions.map((s) => <option key={s} value={s} />)}
+          </datalist>
+        </Field>
+
+        {text.trim() && (
+          <div className={`text-xs rounded-md px-3 py-2 border ${
+            inStock ? "bg-[#E8F6F0] border-[#15926A] text-[#15926A]" : "bg-[#FFF7E6] border-[#E0A400] text-[#8A6400]"
+          }`}>
+            {matches.length
+              ? <><b>{stockNote}</b> · {matches[0].name || [matches[0].brand, matches[0].model].filter(Boolean).join(" ")}{matches[0].location ? ` · shelf ${matches[0].location}` : ""}</>
+              : "Not found in the stock list"}
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-2">
+          {REQUEST_OUTCOMES.map((o) => {
+            const on = outcome === o.key;
+            return (
+              <button
+                key={o.key}
+                type="button"
+                onClick={() => { setOutcome(o.key); setTouched(true); }}
+                className={`rounded-md py-2.5 px-1 text-xs font-semibold border leading-tight ${
+                  on ? "bg-[#2563EB] text-white border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"
+                }`}
+              >
+                {o.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button type="button" onClick={() => setMore((v) => !v)} className="text-xs font-semibold text-[#2563EB]">
+          {more ? "− Fewer details" : "+ Car, phone or note (optional)"}
+        </button>
+        {more && (
+          <div className="space-y-3">
+            <Field label="Car">
+              <input value={car} onChange={(e) => setCar(e.target.value)} placeholder="e.g. 2014 Toyota Premio" className={inputCls} />
+            </Field>
+            <Field label="Customer phone" hint="So you can call when it arrives.">
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="07…" className={inputCls} />
+            </Field>
+            <Field label="Note">
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. wants genuine, left side" className={inputCls} />
+            </Field>
+          </div>
+        )}
+
+        <button
+          onClick={save}
+          disabled={!text.trim() || saving}
+          className="w-full bg-[#2563EB] text-white font-bold uppercase tracking-wide rounded-md py-2.5 text-sm disabled:opacity-50 flex items-center justify-center gap-2"
+        >
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+          {flash || "Record request"}
+        </button>
+      </div>
+
+      {/* ---- the board ---- */}
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="text-[#1B2430] font-bold text-sm flex items-center gap-1.5">
+          <TrendingUp size={15} className="text-[#2563EB]" /> Most asked for
+        </div>
+        <div className="flex gap-1">
+          {[[7, "7 days"], [30, "30 days"], [0, "All"]].map(([d, l]) => (
+            <button
+              key={d}
+              onClick={() => setDays(d)}
+              className={`text-xs font-semibold rounded-full px-3 py-1 border ${
+                days === d ? "bg-[#2563EB] text-white border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"
+              }`}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {totalAsks > 0 && (
+        <div className="text-xs text-[#5A6472] mb-2">
+          {totalAsks} request{totalAsks !== 1 ? "s" : ""} · we didn't have it <b className="text-[#DC3B2E]">{missedAsks}</b> time{missedAsks !== 1 ? "s" : ""}
+        </div>
+      )}
+
+      <label className="flex items-center gap-2 text-xs text-[#5A6472] mb-3">
+        <input type="checkbox" checked={onlyMissed} onChange={(e) => setOnlyMissed(e.target.checked)} />
+        Only things we didn't have (what to stock up on)
+      </label>
+
+      {loading ? (
+        <div className="text-[#5A6472] text-sm py-8 text-center">Loading…</div>
+      ) : ranked.length === 0 ? (
+        <div className="text-[#5A6472] text-sm py-8 text-center">
+          {rows.length ? "Nothing in this period." : "No requests recorded yet. Add the first one above."}
+        </div>
+      ) : (
+        <div className="space-y-2 mb-6">
+          {ranked.slice(0, 30).map((g, i) => {
+            const units = matchStock(g.label, items).reduce((s, m) => s + Math.max(0, Number(m.qty || 0)), 0);
+            const stockUp = g.missed >= 2 && units === 0;
+            return (
+              <div key={g.key} className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-7 h-7 shrink-0 rounded-full bg-[#EEF2F6] text-[#5A6472] text-xs font-bold flex items-center justify-center">{i + 1}</div>
+                  <div className="flex-1 min-w-0">
+                    <div className="font-semibold text-[#1B2430] leading-snug break-words">{g.label}</div>
+                    {g.car && <div className="text-[11px] text-[#5A6472]">{g.car}</div>}
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#2563EB1A] text-[#2563EB]">Asked {g.count}×</span>
+                      {g.missed > 0 && (
+                        <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#DC3B2E22] text-[#DC3B2E]">Didn't have {g.missed}×</span>
+                      )}
+                      <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#EEF2F6] text-[#5A6472]">
+                        {units > 0 ? `${units} in stock` : "Out of stock"}
+                      </span>
+                      {stockUp && (
+                        <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#FFF7E6] text-[#8A6400]">Worth stocking</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#5A6472] mt-1">Last asked {fmtDateTime(new Date(g.lastTs).toISOString())}</div>
+                  </div>
+                  <button
+                    onClick={() => again(g)}
+                    disabled={saving}
+                    className="shrink-0 text-xs font-bold text-[#2563EB] border border-[#DEE3E9] rounded-md px-2.5 py-1.5 hover:bg-[#EEF2F6] disabled:opacity-50"
+                    title="Somebody asked for this again"
+                  >
+                    +1
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ---- latest lines ---- */}
+      {rows.length > 0 && (
+        <>
+          <div className="text-[#1B2430] font-bold text-sm mb-2">Latest requests</div>
+          <div className="space-y-2">
+            {rows.slice(0, shown).map((r) => (
+              <div key={r.id} className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded ${badge[r.outcome] || badge.none}`}>
+                    {label[r.outcome] || "Didn't have it"}
+                  </span>
+                  <span className="text-xs text-[#5A6472]">{fmtDateTime(r.ts)}</span>
+                </div>
+                <div className="text-sm text-[#1B2430] font-semibold mt-1 break-words">{r.text}</div>
+                <div className="flex items-center justify-between mt-1 text-xs text-[#5A6472]">
+                  <span className="min-w-0 break-words">
+                    {[r.car, r.phone, r.note, r.by].filter(Boolean).join(" · ") || "—"}
+                  </span>
+                  <button onClick={() => remove(r)} className="text-[#5A6472] hover:text-[#DC3B2E] shrink-0 ml-2" title="Delete line">
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          {rows.length > shown && (
+            <button onClick={() => setShown((n) => n + 20)} className="w-full mt-3 text-sm font-semibold text-[#2563EB] border border-[#DEE3E9] rounded-md py-2.5">
+              Show more
+            </button>
+          )}
+        </>
       )}
       </>
       )}
