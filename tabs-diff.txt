@@ -1,0 +1,529 @@
+diff --git a/src/tabs.jsx b/src/tabs.jsx
+index 6c57bd6..45938d0 100644
+--- a/src/tabs.jsx
++++ b/src/tabs.jsx
+@@ -65,6 +65,7 @@ import { printDoc, printHtml } from "./financeUI.jsx";
+ import { openDocument } from "./DocViewer.jsx";
+ import { findDuplicateGroups, dupKey } from "./lib/duplicates.js";
+ import { compactBlock } from "./lib/compactStock.js";
++import { summarizeByCar, positionsToShow, fitsFor, shareText, DOOR_POSITIONS } from "./lib/carStock.js";
+ import { dayKey, receiptsOfDay, zReportHtml, refundSlipHtml, reminderMessage, reminderLink, oldestBucket, duplicateReceiptHtml } from "./lib/closing.js";
+ import { kes as docKes, amountInWords, docCss, paperCss, shopBlock, mainLine, agingOf, ageingHtml, periodOf, addDays, longDate, longDateTime, shortDate } from "./lib/docKit.js";
+ /* Which parts share a shelf, and what typing one price into that shelf would
+@@ -1022,7 +1023,7 @@ function CategoryTile({ cat, count, inside = 0, onPick }) {
+    src/lib/shopModules.js. The heading has to agree with the menu entry that got you
+    here; a page calling itself something the menu does not is how somebody decides
+    they have tapped the wrong thing. */
+-export function SearchTab({ items, categories, onDelete, onPick, canEdit = false, initialQuery = "", screen = null }) {
++export function SearchTab({ items, categories, onDelete, onPick, user = "", canEdit = false, initialQuery = "", screen = null }) {
+   // Step 1: pick a category (or "All"). Step 2: search within it.
+   // null = nothing chosen yet (show the category picker first).
+   /* Arriving with words already typed — the assistant sending somebody here
+@@ -1041,6 +1042,28 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
+   const [held, setHeld] = useState(null);
+   // The part being removed — the sheet asks where the stock went first.
+   const [removing, setRemoving] = useState(null);
++  // Said after a "customer asked for it, we had none" is logged from here.
++  const [loggedNote, setLoggedNote] = useState("");
++
++  /* A customer asked for something the shop does not hold: write it into Customer
++     Requests in one tap, so the "most asked, never in stock" list builds itself
++     instead of depending on somebody remembering to type it up later. Asks first -
++     it is one tap from a search screen and a mis-tap should not make a record. */
++  const logMissed = async (what, car = "") => {
++    const ok = await askConfirm({
++      title: "Log a customer request?",
++      message: `Record that a customer asked for "${what}"${car ? ` (${car})` : ""} and the shop did not have it.`,
++      confirmLabel: "Log it",
++      cancelLabel: "Not now",
++    });
++    if (!ok) return;
++    try {
++      await api.addCustomerRequest({ text: what, outcome: "none", car }, user);
++      setLoggedNote(`Logged: ${what}. It is in Customer Requests.`);
++    } catch (e) {
++      showError({ title: "Couldn't log the request", message: e?.message || String(e) });
++    }
++  };
+ 
+   // How many items sit in each category, for the picker counts.
+   const counts = useMemo(() => {
+@@ -1179,6 +1202,15 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
+           <div className="text-[#5A6472] text-[11px] italic">Press and hold a part for options</div>
+         )}
+       </div>
++      {loggedNote && (
++        <div className="mb-3 text-xs text-[#0F6B4D] bg-[#EEF7F3] border border-[#BFE3D3] rounded-md px-3 py-2 flex items-center justify-between gap-2">
++          <span>{loggedNote}</span>
++          <button type="button" onClick={() => setLoggedNote("")} className="text-[#0F6B4D]"><X size={13} /></button>
++        </div>
++      )}
++      {query.trim() && results.length > 0 && (
++        <CarStockSummary rows={results} allItems={items} categories={categories} onPick={setHeld} onMissing={logMissed} />
++      )}
+       <div className="space-y-2">
+         {results.map((it) => (
+           <SearchResultRow
+@@ -1190,7 +1222,18 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
+           />
+         ))}
+         {results.length === 0 && (
+-          <div className="text-[#5A6472] text-sm py-8 text-center">No part matches that search.</div>
++          <div className="text-[#5A6472] text-sm py-8 text-center">
++            No part matches that search.
++            {query.trim() && (
++              <button
++                type="button"
++                onClick={() => logMissed(query.trim())}
++                className="block mx-auto mt-3 text-[#2563EB] font-semibold text-xs border border-[#DEE3E9] rounded px-3 py-1.5"
++              >
++                A customer asked for this — log it as a request
++              </button>
++            )}
++          </div>
+         )}
+       </div>
+ 
+@@ -1264,6 +1307,182 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
+   );
+ }
+ 
++/* ======================= WHAT THE SHOP HOLDS FOR A CAR =======================
++   Above the search results: one card per exact car (same make, model and years),
++   with every section under it and every position counted - "Doors: Front Left 1,
++   Front Right 2, Rear Left 0, Rear Right 1". It reads the same rows the result
++   cards below it are made from, so the two can never disagree. Only drawn when
++   somebody has typed something, so the plain category screen stays as it was. */
++function CarStockSummary({ rows, allItems = [], categories, onPick, onMissing }) {
++  const [openKey, setOpenKey] = useState("");
++  // Which position's parts are listed under its section (when it is several parts).
++  const [listed, setListed] = useState("");
++  const cars = useMemo(() => summarizeByCar(rows, categories), [rows, categories]);
++  if (!cars.length) return null;
++  const MAX = 4;
++  const shown = cars.slice(0, MAX);
++
++  /* Send what is in stock to a customer. The phone's own share sheet when it has
++     one (WhatsApp, SMS, anything), otherwise straight into WhatsApp. */
++  const send = async (car, fits) => {
++    const text = shareText(car, fits, SHOP_INFO?.branch?.name || "");
++    try {
++      if (navigator.share) { await navigator.share({ text }); return; }
++    } catch (e) {
++      if (e?.name === "AbortError") return;   // they closed the sheet - not an error
++    }
++    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
++  };
++
++  /* One chip. One part behind it opens that part's options straight away; several
++     (a silver door and a black one) list them first so the right one is chosen. */
++  const Chip = ({ p, id, sec, car }) => {
++    const live = p.qty > 0;
++    /* A position the shop has none of is still tappable: that is the moment a
++       customer has just asked for it, and it logs the request. */
++    const missable = !live && onMissing && POSITIONED_CATS.includes(sec.cat);
++    return (
++      <button
++        type="button"
++        disabled={live ? !onPick : !missable}
++        title={missable ? "None in stock - tap to log that a customer asked for it" : undefined}
++        onClick={() => {
++          if (!live) {
++            onMissing(
++              `${p.side} ${sec.label}`,
++              [car.brand, car.model, car.years].filter(Boolean).join(" ")
++            );
++            return;
++          }
++          p.items.length === 1 ? onPick(p.items[0]) : setListed(listed === id ? "" : id);
++        }}
++        className={`text-[11px] rounded px-2 py-1 border ${
++          live
++            ? "bg-[#EEF7F3] border-[#BFE3D3] text-[#0F6B4D] active:brightness-95"
++            : "bg-[#F6F7F9] border-dashed border-[#CBD1D8] text-[#8A93A0]"
++        }`}
++      >
++        {p.side ? `${p.side}: ` : ""}<span className="font-bold">{p.qty}</span>
++        {p.items.length > 1 && <span className="opacity-70"> · {p.items.length} parts</span>}
++      </button>
++    );
++  };
++
++  const Section = ({ sec, car }) => (
++    <div>
++      <div className="flex items-baseline justify-between mb-1">
++        <span className="text-xs font-bold text-[#1B2430]">{sec.label}</span>
++        <span className="text-[11px] text-[#5A6472]">{sec.total} in all</span>
++      </div>
++      <div className="flex flex-wrap gap-1.5">
++        {positionsToShow(sec).map((p) => (
++          <Chip key={p.side || "none"} p={p} sec={sec} car={car} id={`${car.key}|${sec.cat}|${p.side}`} />
++        ))}
++      </div>
++      {(() => {
++        if (!POSITIONED_CATS.includes(sec.cat)) return null;
++        const four = positionsToShow(sec).filter((p) => DOOR_POSITIONS.includes(p.side));
++        const missing = four.filter((p) => p.qty === 0).map((p) => p.side);
++        if (!missing.length || missing.length === four.length) return null;
++        return (
++          <div className="text-[11px] text-[#B45309] mt-1.5">
++            Missing: {missing.join(", ")}
++          </div>
++        );
++      })()}
++      {positionsToShow(sec).map((p) => {
++        const id = `${car.key}|${sec.cat}|${p.side}`;
++        return listed === id && p.items.length > 1 ? (
++          <div key={id} className="mt-1.5 rounded border border-[#DEE3E9] divide-y divide-[#EEF2F6]">
++            {p.items.map((it) => (
++              <button
++                key={it.code}
++                type="button"
++                onClick={() => onPick?.(it)}
++                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] text-[#1B2430]"
++              >
++                <span className="font-mono text-[#2563EB]">{it.code}</span>
++                <span className="flex-1 text-[#5A6472] truncate">
++                  {[it.color, it.condition].filter(Boolean).join(" · ")}
++                </span>
++                <span className="font-bold">{it.qty}</span>
++              </button>
++            ))}
++          </div>
++        ) : null;
++      })}
++    </div>
++  );
++
++  return (
++    <div className="mb-4 space-y-2">
++      {shown.map((car) => {
++        const open = openKey === car.key || cars.length === 1;
++        const fits = open ? fitsFor(car, allItems.length ? allItems : rows, categories) : { covers: [], overlaps: [] };
++        return (
++          <div key={car.key} className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg overflow-hidden">
++            <div className="flex items-center">
++              <button
++                type="button"
++                onClick={() => setOpenKey(open && cars.length > 1 ? "" : car.key)}
++                className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 text-left"
++              >
++                <span className="flex-1 min-w-0">
++                  <span className="block font-semibold text-[#1B2430] text-sm truncate">
++                    {[car.brand, car.model].filter(Boolean).join(" ") || "Car not named"}
++                    {car.years ? ` · ${car.years}` : " · year not recorded"}
++                  </span>
++                  <span className="block text-[11px] text-[#5A6472]">
++                    {car.total} piece{car.total !== 1 ? "s" : ""} in {car.sections.length} section{car.sections.length !== 1 ? "s" : ""}
++                  </span>
++                </span>
++                {cars.length > 1 && <ChevronRight size={15} className={`text-[#5A6472] transition ${open ? "rotate-90" : ""}`} />}
++              </button>
++              {open && (
++                <button
++                  type="button"
++                  onClick={() => send(car, fits)}
++                  title="Send what is in stock for this car"
++                  className="shrink-0 mr-2 flex items-center gap-1 text-[11px] font-semibold text-[#15926A] border border-[#BFE3D3] rounded px-2 py-1"
++                >
++                  <Send size={12} /> Share
++                </button>
++              )}
++            </div>
++            {open && (
++              <div className="px-3 pb-3 space-y-2.5 border-t border-[#EEF2F6] pt-2.5">
++                {car.sections.map((sec) => <Section key={sec.cat} sec={sec} car={car} />)}
++
++                {fits.covers.map((c) => (
++                  <div key={c.key} className="rounded-md bg-[#F3F7FE] border border-[#D5E2FA] p-2.5 space-y-2">
++                    <div className="text-[11px] font-semibold text-[#1D4ED8]">
++                      Also fits — listed as {c.years}
++                    </div>
++                    {c.sections.map((sec) => <Section key={sec.cat} sec={sec} car={c} />)}
++                  </div>
++                ))}
++                {fits.overlaps.map((c) => (
++                  <div key={c.key} className="rounded-md bg-[#FFF8EC] border border-[#F3DDB0] p-2.5 space-y-2">
++                    <div className="text-[11px] font-semibold text-[#B45309]">
++                      May fit — listed as {c.years}, only part of it covers {car.years}. Check before selling.
++                    </div>
++                    {c.sections.map((sec) => <Section key={sec.cat} sec={sec} car={c} />)}
++                  </div>
++                ))}
++              </div>
++            )}
++          </div>
++        );
++      })}
++      {cars.length > MAX && (
++        <div className="text-[11px] text-[#5A6472] italic">
++          {cars.length - MAX} more car{cars.length - MAX !== 1 ? "s" : ""} match — add the model or year to narrow it down.
++        </div>
++      )}
++    </div>
++  );
++}
++
+ /* One search result — a normal card that opens the action sheet when held. */
+ function SearchResultRow({ item, categories, onDelete, onHold }) {
+   const press = useLongPress(onHold);
+@@ -3898,7 +4117,7 @@ function CommandBox({ items, categories, sales = [], salesReady = true, user, ad
+ }
+ 
+ /* ======================= ADD ITEM ======================= */
+-export function AddItemTab({ items, categories, sales = [], salesReady = true, onAdd, user, admin = false, canEdit = false, canDelete = false, onChanged, onGo }) {
++export function AddItemTab({ items, categories, sales = [], salesReady = true, onAdd, onAddStock, user, admin = false, canEdit = false, canDelete = false, onChanged, onGo }) {
+   const [cat, setCat] = useState(categories[0]?.key || "");
+   const [brand, setBrand] = useState("");
+   const [model, setModel] = useState("");
+@@ -3910,6 +4129,10 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+   const [color, setColor] = useState("");
+   const [price, setPrice] = useState("");
+   const [qty, setQty] = useState("");
++  /* For doors and the other two-ended sections: how many of EACH position, typed
++     in one go ("front right: 2"). Saved as one part per position that has a
++     count, so each keeps its own code and its own number on the shelf. */
++  const [posQty, setPosQty] = useState({});
+   /* Blank, not "3". A pre-filled 3 was never a decision anybody made — it just
+      sat in the box — and it put every one-off body part into the reorder list for
+      ever. Blank means "warn me when it's finished", which is right for a part the
+@@ -3950,7 +4173,15 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+        it is - the shop has 90 filed that way already and no way to tell them
+        apart on the shelf. Everything else here can be filled in later; this
+        can't, because nobody will remember. */
+-    const needs = sideMissing(cat, side);
++    const byPosition = POSITIONED_CATS.includes(cat);
++    const chosenPositions = byPosition
++      ? DOOR_POSITIONS.filter((p) => Number(posQty[p]) > 0)
++      : [];
++    const needs = byPosition ? [] : sideMissing(cat, side);
++    if (byPosition && !chosenPositions.length) {
++      setErr("Type how many there are for at least one position - for example Front Right: 2.");
++      return;
++    }
+     if (needs.length) {
+       setErr(`Say ${needs.join(" and ")} for this part - it is the only thing that tells it from the other one.`);
+       return;
+@@ -3958,7 +4189,7 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+     setErr("");
+     const catLabel = categories.find((c) => c.key === cat)?.label || "";
+     const nameParts = [brand.trim(), model.trim()].filter(Boolean).join(" ");
+-    const build = (theSide) => ({
++    const build = (theSide, howMany) => ({
+       cat,
+       brand: brand.trim(),
+       model: model.trim(),
+@@ -3979,7 +4210,7 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+          one is the smallest true quantity. Blank used to save as 0, and "0 in
+          stock" on a shelf that has the part on it reads as sold out - staff
+          turned customers away over it. Only a sale or a deduction reaches zero. */
+-      qty: Math.max(1, Number(qty) || 0),
++      qty: Math.max(1, howMany != null ? Number(howMany) || 0 : Number(qty) || 0),
+       /* Blank stays blank rather than becoming a number — see reorderLevel() in
+          data.js. Left empty, the part is only flagged once it's finished, which
+          is what "one bonnet on the shelf" needs. */
+@@ -3989,15 +4220,52 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+       images,
+       status: "Active",
+     });
+-    /* A pair is two parts: Left and Right, each with its own code and count, so
+-       one can be sold while the other stays on the shelf with its side on it. */
+-    if (canSplitPair(cat, side)) {
+-      await onAdd(build("Left"));
+-      await onAdd(build("Right"));
+-    } else {
+-      await onAdd(build(side));
++    /* What is to be saved, as (side, how many) lines. A pair is two parts, Left and
++       Right, each with its own code and count, so one can be sold while the other
++       stays on the shelf with its side on it. A door position is one part holding
++       however many were typed: Front Right x2 is one part, not two and not a note. */
++    const each = Math.max(1, Number(qty) || 0);
++    const plan = byPosition
++      ? chosenPositions.map((p) => ({ side: p, n: Number(posQty[p]) }))
++      : canSplitPair(cat, side)
++        ? [{ side: "Left", n: each }, { side: "Right", n: each }]
++        : [{ side, n: each }];
++
++    /* THE SAME PART, ALREADY ON THE SHELF. Same section, car, years, side,
++       condition and colour is the same part - a second front-right door for the
++       same car should raise the count of the first, not become a second line
++       that has to be found and added up. Ask once per line: "keep it separate" is
++       a real answer (a different supplier, a different bin). All the questions are
++       asked BEFORE anything is saved, so cancelling halfway leaves nothing half-done. */
++    const yf = Number(yearFrom) || null;
++    const yt = Number(yearTo) || yf;
++    const norm = (v) => String(v || "").trim().toLowerCase();
++    const sameAs = (it, sd) =>
++      it.cat === cat && norm(it.brand) === norm(brand) && norm(it.model) === norm(model) &&
++      (Number(it.yearFrom) || null) === yf && (Number(it.yearTo) || Number(it.yearFrom) || null) === yt &&
++      norm(it.side) === norm(sd) && norm(it.condition) === norm(condition) && norm(it.color) === norm(color);
++    if (onAddStock) {
++      for (const line of plan) {
++        const found = items.find((it) => sameAs(it, line.side));
++        if (!found) continue;
++        const merge = await askConfirm({
++          title: "Already on the shelf",
++          message:
++            `You already have ${found.qty} of ${[line.side, catLabel].filter(Boolean).join(" ")} for ` +
++            `${nameParts}${yf ? ` ${yf}${yt && yt !== yf ? "–" + yt : ""}` : ""} (${found.code}). ` +
++            `Add ${line.n} to it, or save these as a separate part?`,
++          confirmLabel: `Add ${line.n} to it`,
++          cancelLabel: "Save separately",
++        });
++        if (merge) line.mergeInto = found.code;
++      }
++    }
++    for (const line of plan) {
++      if (line.mergeInto) await onAddStock(line.mergeInto, line.n);
++      else await onAdd(build(line.side, line.n));
+     }
+     // reset
++    setPosQty({});
+     setBrand(""); setModel(""); setSeries(""); setYearFrom(""); setYearTo("");
+     setColor(""); setPrice(""); setQty(""); setNotes(""); setImages([]);
+     setWarehouse(""); setRack(""); setShelf(""); setBin("");
+@@ -4084,15 +4352,17 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+             </select>
+           </Field>
+         </div>
+-        <div className="flex-1">
+-          <Field label="Side">
+-            <select value={side} onChange={(e) => setSide(e.target.value)} className={inputCls}>
+-              {sidesFor(cat, side).map((s) => (
+-                <option key={s} value={s}>{s === "Pair" && canSplitPair(cat, "Pair") ? "Pair — saves Left + Right as 2 parts" : s}</option>
+-              ))}
+-            </select>
+-          </Field>
+-        </div>
++        {!POSITIONED_CATS.includes(cat) && (
++          <div className="flex-1">
++            <Field label="Side">
++              <select value={side} onChange={(e) => setSide(e.target.value)} className={inputCls}>
++                {sidesFor(cat, side).map((s) => (
++                  <option key={s} value={s}>{s === "Pair" && canSplitPair(cat, "Pair") ? "Pair — saves Left + Right as 2 parts" : s}</option>
++                ))}
++              </select>
++            </Field>
++          </div>
++        )}
+         <div className="flex-1">
+           <Field label="Color">
+             <input value={color} onChange={(e) => setColor(e.target.value)} placeholder="Silver" className={inputCls} />
+@@ -4100,17 +4370,52 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
+         </div>
+       </div>
+ 
++      {POSITIONED_CATS.includes(cat) && (
++        <div className="mb-4 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3">
++          <div className="text-[#1B2430] text-sm font-semibold mb-0.5">Which ones, and how many?</div>
++          <div className="text-[#5A6472] text-xs mb-3">
++            Type the number you have of each position. Leave a position empty if you have none.
++            Each position is saved as its own part with its own code and count, so the system
++            can tell you exactly how many front-right doors are on the shelf.
++          </div>
++          <div className="grid grid-cols-2 gap-2">
++            {DOOR_POSITIONS.map((p) => (
++              <label key={p} className="block">
++                <span className="block text-[11px] font-semibold text-[#5A6472] mb-1">{p}</span>
++                <input
++                  type="number"
++                  min="0"
++                  inputMode="numeric"
++                  value={posQty[p] ?? ""}
++                  onChange={(e) => setPosQty((prev) => ({ ...prev, [p]: e.target.value }))}
++                  placeholder="0"
++                  className={inputCls}
++                />
++              </label>
++            ))}
++          </div>
++          <div className="text-[#5A6472] text-xs mt-2">
++            Total:{" "}
++            <span className="font-semibold text-[#1B2430]">
++              {DOOR_POSITIONS.reduce((n, p) => n + (Number(posQty[p]) || 0), 0)}
++            </span>
++          </div>
++        </div>
++      )}
++
+       <div className="flex gap-3">
+         <div className="flex-1">
+           <Field label="Price (KES) — optional">
+             <input type="number" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="Add later if unknown" className={inputCls} />
+           </Field>
+         </div>
+-        <div className="flex-1">
+-          <Field label="Starting qty">
+-            <input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="1" className={inputCls} />
+-          </Field>
+-        </div>
++        {!POSITIONED_CATS.includes(cat) && (
++          <div className="flex-1">
++            <Field label="Starting qty">
++              <input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="1" className={inputCls} />
++            </Field>
++          </div>
++        )}
+         <div className="flex-1">
+           <Field label="Low-stock at" hint="Leave blank to be warned when it's finished. Set a number only for a fast mover you reorder early.">
+             <input type="number" min="0" value={min} onChange={(e) => setMin(e.target.value)} placeholder="when finished" className={inputCls} />
+@@ -12599,6 +12904,13 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
+ /* Create a proper receipt for a completed sale: shop header (branch + main
+    shop contacts, email, location), line items, totals, amount paid and
+    change. Save to get a number, then print/PDF or send on WhatsApp. */
++const RECEIPT_FORMATS = {
++  Classic: "",
++  "Narrow (80mm roll)": "body{padding:4px;font-size:11px}.wrap{max-width:72mm}.brand{font-size:16px}table.top td{display:block;width:100%}",
++  Modern: "body{font-family:Verdana,sans-serif}table.top{border-bottom:0;border-top:10px solid #1B2430}table.top td{padding-top:12px}",
++  "Black & white": "body,body *{color:#000!important;background:transparent!important;border-color:#000!important;font-family:'Courier New',monospace}",
++};
++
+ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+   /* A quotation the customer has come back to pay, or a batch of sales already
+      recorded. Everything the document needs is in the draft, so this screen opens
+@@ -12607,6 +12919,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+   const [phone, setPhone] = useState(draft?.phone || "");
+   const [discount, setDiscount] = useState(draft?.discount || "");
+   const [method, setMethod] = useState("Cash");
++  const [format, setFormat] = useState(() => localStorage.getItem("receiptFormat") || "Classic");
++  const [stamp, setStamp] = useState("");
+   /* M-PESA code / card slip / bank reference. It is printed on the paper so the
+      customer and the shop can both match it to the payment; it is not stored. */
+   const [payRef, setPayRef] = useState("");
+@@ -13031,6 +13345,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+   .mainshop { margin-top:6px; color:#5A6472; font-size:10.5px; text-align:center; }
+   @media print { body { padding:0; } .wrap { max-width:none; } }
+   ${docCss(shopAccent())}
++  ${RECEIPT_FORMATS[format] || ""}
++  .stamp { width:max-content; max-width:90%; margin:24px 0 0 auto; padding:8px 18px; border:4px double #B91C1C; color:#B91C1C; font-weight:800; font-size:20px; text-transform:uppercase; transform:rotate(-8deg); }
+ </style></head>
+ <body><div class="wrap">
+   <table class="top"><tr>
+@@ -13090,6 +13406,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+ 
+   <div class="foot">${escapeHtml(SHOP_INFO.footer || "")}</div>
+   <div class="mainshop">A branch reporting to ${mainContacts}</div>
++${stamp.trim() ? `<div class="stamp">${escapeHtml(stamp.trim())}</div>` : ""}
+ </div>
+ <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
+ </body></html>`;
+@@ -13578,6 +13895,19 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+         ))}
+       </div>
+ 
++      <div className="my-3 grid gap-2 text-sm">
++        <label>Receipt format
++          <select className="block w-full border rounded-lg p-2" value={format}
++            onChange={(e) => { setFormat(e.target.value); localStorage.setItem("receiptFormat", e.target.value); }}>
++            {Object.keys(RECEIPT_FORMATS).map((f) => <option key={f}>{f}</option>)}
++          </select>
++        </label>
++        <label>Stamp wording (optional)
++          <input className="block w-full border rounded-lg p-2" maxLength={40} value={stamp}
++            placeholder="e.g. PAID" onChange={(e) => setStamp(e.target.value)} />
++        </label>
++      </div>
++
+       <datalist id="receipt-parts">
+         {items.slice(0, 300).map((it) => (
+           <option key={it.code} value={it.name || `${it.brand} ${it.model}`} />

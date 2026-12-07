@@ -1,0 +1,346 @@
+diff --git a/src/App.jsx b/src/App.jsx
+index 4d7cf0a..49b26a7 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -25,6 +25,8 @@ import {
+   screenAllowed, firstScreenFor, moduleLabel, orderScreens, moduleScreen,
+ } from "./lib/shopModules.js";
+ import * as api from "./lib/api.js";
++import StockSheet from "./StockSheet.jsx";
++import ProfileTab, { markPresent } from "./ProfileTab.jsx";
+ import { generateCode, isLowStock } from "./data.js";
+ import { cacheAge } from "./lib/stockCache.js";
+ import { orderToDraft } from "./lib/receiptDraft.js";
+@@ -78,6 +80,7 @@ const NAV = [
+   { id: "finance", label: "Financial Statements", icon: Scale, admin: true },
+   { id: "permissions", label: "My Permissions", icon: ShieldCheck, staffOnly: true },
+   { id: "approvals", label: "Staff Approvals", icon: UserCheck, admin: true },
++  { id: "me", label: "Staff Profiles", icon: UserCheck },
+   { id: "settings", label: "Settings", icon: SettingsIcon },
+ ];
+ 
+@@ -398,6 +401,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
+   // authorisation, so they never sit in the approval queue.
+   const roleLogin = isRoleAccount(session);
+   const [user, setUser] = useState(session.user.user_metadata?.full_name || "Staff");
++  useEffect(() => { if (!roleLogin) markPresent(session.user.id); }, [session.user.id, roleLogin]);
+   /* Where a sign-in lands. Not always the dashboard: Quick Jet has no dashboard, so
+      it opens on its parts list. See src/lib/shopModules.js. */
+   const [tab, setTab] = useState(() => firstScreenFor(shop?.slug));
+@@ -1139,6 +1143,8 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
+       {id === "notify" && admin && (
+         <NotifyTab notifications={notifications} admin={admin} onChanged={refreshAfterUndo} />
+       )}
++      {id === "me" && <ProfileTab userId={session.user.id} userName={user} />}
++      {id === "print" && admin && <StockSheet items={items} byName={user} />}
+       {id === "print" && <PrintStockTab items={items} categories={CATEGORIES} />}
+       {id === "reports" && (
+         <ReportsTab
+diff --git a/src/ProfileTab.jsx b/src/ProfileTab.jsx
+new file mode 100644
+index 0000000..c9f6426
+--- /dev/null
++++ b/src/ProfileTab.jsx
+@@ -0,0 +1,88 @@
++import { useEffect, useState } from "react";
++import { supabase } from "./lib/supabase.js";
++import * as api from "./lib/api.js";
++
++const FIELDS = { full_name: "Name", job_title: "Job title", about: "About", skills: "Skills", experience: "Work experience", education: "Education", phone: "Phone" };
++const iso = (d) => d.toLocaleDateString("en-CA", { timeZone: "Africa/Nairobi" });
++
++function weekStart() {
++  const d = new Date(iso(new Date()) + "T00:00:00+03:00");
++  const sinceMonday = (new Date(iso(d) + "T12:00:00Z").getUTCDay() + 6) % 7;
++  return new Date(d.getTime() - sinceMonday * 864e5);
++}
++
++export async function markPresent(userId) {
++  if (new Date(iso(new Date()) + "T12:00:00Z").getUTCDay() === 0) return; // closed Sunday
++  await supabase.from("attendance").upsert({ user_id: userId }, { onConflict: "user_id,day", ignoreDuplicates: true });
++}
++
++export default function ProfileTab({ userId, userName }) {
++  const [people, setPeople] = useState([]);
++  const [id, setId] = useState(userId);
++  const [form, setForm] = useState({});
++  const [stats, setStats] = useState(null);
++  const [msg, setMsg] = useState("");
++  const mine = id === userId;
++
++  useEffect(() => {
++    supabase.from("staff_profiles").select("*").then(({ data, error }) =>
++      error ? setMsg(error.message) : setPeople(data));
++  }, []);
++
++  useEffect(() => {
++    setForm(people.find((p) => p.user_id === id) || (id === userId ? { full_name: userName } : {}));
++  }, [id, people, userId, userName]);
++
++  const name = people.find((p) => p.user_id === id)?.full_name;
++  const salesName = mine ? userName : name;
++  useEffect(() => {
++    let live = true;
++    setStats(null);
++    const from = weekStart();
++    Promise.all([
++      api.fetchSalesBy(salesName),
++      supabase.from("attendance").select("day").eq("user_id", id).gte("day", iso(from)),
++    ]).then(([sales, att]) => {
++      if (att.error) throw att.error;
++      const week = sales.filter((s) => !s.returned_at && new Date(s.ts) >= from);
++      if (live) setStats({ count: week.length, value: week.reduce((t, s) => t + Number(s.total || 0), 0), days: att.data.length });
++    }).catch((e) => live && setMsg(e.message));
++    return () => { live = false; };
++  }, [id, salesName]);
++
++  const save = async () => {
++    const row = { user_id: userId };
++    for (const k in FIELDS) row[k] = form[k] || "";
++    row.full_name = userName; // sales are matched on the account name
++    const { error } = await supabase.from("staff_profiles").upsert(row);
++    setMsg(error ? error.message : "Profile saved.");
++    if (!error) setPeople((p) => [...p.filter((x) => x.user_id !== userId), row]);
++  };
++
++  const box = "block w-full border rounded-lg p-2";
++  return (
++    <div className="space-y-3 text-sm">
++      <select className={box} value={id} onChange={(e) => { setId(e.target.value); setMsg(""); }}>
++        <option value={userId}>My profile</option>
++        {people.filter((p) => p.user_id !== userId).map((p) => <option key={p.user_id} value={p.user_id}>{p.full_name}</option>)}
++      </select>
++      {stats && (
++        <div className="p-3 border rounded-xl">
++          <b>This week (Mon–Sat)</b>
++          <div>Days present: {stats.days} of 6</div>
++          <div>Sales made: {stats.count} (KES {stats.value.toLocaleString()})</div>
++          <div>Productivity: KES {Math.round(stats.value / (stats.days || 1)).toLocaleString()} per day present</div>
++        </div>
++      )}
++      {Object.entries(FIELDS).map(([k, label]) => (
++        <label key={k} className="block">{label}
++          <textarea className={box} rows={["about", "experience"].includes(k) ? 3 : 1}
++            readOnly={!mine || k === "full_name"} value={form[k] || ""}
++            onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
++        </label>
++      ))}
++      {mine && <button className="px-3 py-2 border rounded-lg font-semibold" onClick={save}>Save profile</button>}
++      {msg && <p>{msg}</p>}
++    </div>
++  );
++}
+diff --git a/src/StockSheet.jsx b/src/StockSheet.jsx
+new file mode 100644
+index 0000000..e3c00c2
+--- /dev/null
++++ b/src/StockSheet.jsx
+@@ -0,0 +1,102 @@
++import { useState } from "react";
++import * as api from "./lib/api.js";
++
++const COLS = ["code", "name", "qty", "price", "min", "location", "qty_when_downloaded"];
++const NUM = ["qty", "price", "min"];
++const cell = (v) => `"${String(v ?? "").replace(/^(?=[=+@])/, "'").replace(/"/g, '""')}"`;
++
++function parseCsv(text) {
++  const sep = text.split("\n")[0].includes(";") ? ";" : ",";
++  const rows = [[]]; let v = "", q = false;
++  for (let i = 0; i < text.length; i++) {
++    const c = text[i];
++    if (q) { if (c !== '"') v += c; else if (text[i + 1] === '"') { v += c; i++; } else q = false; }
++    else if (c === '"') q = true;
++    else if (c === sep) { rows.at(-1).push(v); v = ""; }
++    else if (c === "\n") { rows.at(-1).push(v); v = ""; rows.push([]); }
++    else if (c !== "\r") v += c;
++  }
++  rows.at(-1).push(v);
++  return rows.filter((r) => r.some((x) => x.trim()));
++}
++
++export default function StockSheet({ items, byName }) {
++  const [changes, setChanges] = useState([]);
++  const [msg, setMsg] = useState("");
++  const [busy, setBusy] = useState(false);
++
++  const download = () => {
++    const lines = [COLS.join(","), ...items.map((i) =>
++      COLS.map((k) => cell(k === "qty_when_downloaded" ? i.qty : i[k])).join(","))];
++    const a = document.createElement("a");
++    a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv" }));
++    a.download = `stock-${new Date().toISOString().slice(0, 10)}.csv`;
++    a.click();
++  };
++
++  const upload = async (e) => {
++    const file = e.target.files[0]; e.target.value = "";
++    if (!file) return;
++    const [head, ...rows] = parseCsv((await file.text()).replace(/^\ufeff/, ""));
++    const at = (r, k) => (r[head.indexOf(k)] ?? "").trim().replace(/^'(?=[=+@])/, "");
++    if (!COLS.every((k) => head.includes(k))) return setMsg("Use the file downloaded here, with its headings unchanged.");
++    const found = [], skipped = [];
++    for (const r of rows) {
++      const item = items.find((i) => i.code === at(r, "code"));
++      if (!item) { skipped.push(`${at(r, "code")} (unknown code)`); continue; }
++      for (const k of COLS.slice(1, 6)) {
++        let to = at(r, k);
++        if (to === "") continue; // blank cells never erase anything
++        if (NUM.includes(k)) {
++          to = Number(to.replace(/,/g, ""));
++          if (!(to >= 0) || (k !== "price" && !Number.isInteger(to))) { skipped.push(`${item.code} ${k} (bad number)`); continue; }
++          if (item[k] != null && to === Number(item[k])) continue;
++        } else if (to === String(item[k] ?? "").trim()) continue;
++        if (k === "qty" && Number(at(r, "qty_when_downloaded")) !== item.qty) {
++          skipped.push(`${item.code} qty (stock moved since download)`); continue;
++        }
++        found.push({ item, k, to });
++      }
++    }
++    setChanges(found);
++    setMsg(`${found.length} change(s) found.${skipped.length ? " Skipped: " + skipped.join(", ") : ""}`);
++  };
++
++  const apply = async () => {
++    setBusy(true);
++    const failed = [];
++    const edits = {};
++    for (const c of changes) {
++      try {
++        if (c.k === "qty") await api.adjustQty(c.item.code, c.to, "Stock sheet upload", byName);
++        else (edits[c.item.code] ||= { ...c.item })[c.k] = c.to;
++      } catch (err) { failed.push(`${c.item.code}: ${err.message}`); }
++    }
++    for (const [code, patch] of Object.entries(edits)) {
++      try { await api.updateItem(code, patch, byName, { reason: "Stock sheet upload" }); }
++      catch (err) { failed.push(`${code}: ${err.message}`); }
++    }
++    setChanges([]); setBusy(false);
++    setMsg(failed.length ? "Some failed: " + failed.join("; ") : "Changes applied.");
++  };
++
++  const btn = "px-3 py-2 rounded-lg border text-sm font-semibold";
++  return (
++    <div className="mb-4 p-3 rounded-xl border space-y-2 text-sm">
++      <div className="font-bold">Edit stock in Excel</div>
++      <button className={btn} onClick={download}>Download stock sheet</button>{" "}
++      <label className={btn}>Upload edited sheet<input type="file" accept=".csv" hidden onChange={upload} /></label>
++      {msg && <p>{msg}</p>}
++      {changes.length > 0 && (
++        <>
++          <ul className="max-h-60 overflow-auto">
++            {changes.map((c) => <li key={c.item.code + c.k}>{c.item.code} {c.k}: {String(c.item[c.k] ?? "—")} → <b>{c.to}</b></li>)}
++          </ul>
++          <p>Do you want these changes applied?</p>
++          <button className={btn} disabled={busy} onClick={apply}>{busy ? "Applying…" : "Yes, apply"}</button>{" "}
++          <button className={btn} disabled={busy} onClick={() => { setChanges([]); setMsg("Nothing changed."); }}>No, cancel</button>
++        </>
++      )}
++    </div>
++  );
++}
+diff --git a/src/lib/shopModules.js b/src/lib/shopModules.js
+index 76620c3..e71b59e 100644
+--- a/src/lib/shopModules.js
++++ b/src/lib/shopModules.js
+@@ -105,7 +105,7 @@ export function shopHasEveryScreen(slug) {
+ 
+ export function screenAllowed(slug, id) {
+   const list = screensFor(slug);
+-  return !list || list.includes(id);
++  return id === "me" || !list || list.includes(id);
+ }
+ 
+ /* What this shop calls a screen. `fallback` is NAV's own label, so a shop with no skin
+diff --git a/src/tabs.jsx b/src/tabs.jsx
+index 96bb8cd..45938d0 100644
+--- a/src/tabs.jsx
++++ b/src/tabs.jsx
+@@ -12904,6 +12904,13 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
+ /* Create a proper receipt for a completed sale: shop header (branch + main
+    shop contacts, email, location), line items, totals, amount paid and
+    change. Save to get a number, then print/PDF or send on WhatsApp. */
++const RECEIPT_FORMATS = {
++  Classic: "",
++  "Narrow (80mm roll)": "body{padding:4px;font-size:11px}.wrap{max-width:72mm}.brand{font-size:16px}table.top td{display:block;width:100%}",
++  Modern: "body{font-family:Verdana,sans-serif}table.top{border-bottom:0;border-top:10px solid #1B2430}table.top td{padding-top:12px}",
++  "Black & white": "body,body *{color:#000!important;background:transparent!important;border-color:#000!important;font-family:'Courier New',monospace}",
++};
++
+ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+   /* A quotation the customer has come back to pay, or a batch of sales already
+      recorded. Everything the document needs is in the draft, so this screen opens
+@@ -12912,6 +12919,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+   const [phone, setPhone] = useState(draft?.phone || "");
+   const [discount, setDiscount] = useState(draft?.discount || "");
+   const [method, setMethod] = useState("Cash");
++  const [format, setFormat] = useState(() => localStorage.getItem("receiptFormat") || "Classic");
++  const [stamp, setStamp] = useState("");
+   /* M-PESA code / card slip / bank reference. It is printed on the paper so the
+      customer and the shop can both match it to the payment; it is not stored. */
+   const [payRef, setPayRef] = useState("");
+@@ -13336,6 +13345,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+   .mainshop { margin-top:6px; color:#5A6472; font-size:10.5px; text-align:center; }
+   @media print { body { padding:0; } .wrap { max-width:none; } }
+   ${docCss(shopAccent())}
++  ${RECEIPT_FORMATS[format] || ""}
++  .stamp { width:max-content; max-width:90%; margin:24px 0 0 auto; padding:8px 18px; border:4px double #B91C1C; color:#B91C1C; font-weight:800; font-size:20px; text-transform:uppercase; transform:rotate(-8deg); }
+ </style></head>
+ <body><div class="wrap">
+   <table class="top"><tr>
+@@ -13395,6 +13406,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+ 
+   <div class="foot">${escapeHtml(SHOP_INFO.footer || "")}</div>
+   <div class="mainshop">A branch reporting to ${mainContacts}</div>
++${stamp.trim() ? `<div class="stamp">${escapeHtml(stamp.trim())}</div>` : ""}
+ </div>
+ <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
+ </body></html>`;
+@@ -13883,6 +13895,19 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
+         ))}
+       </div>
+ 
++      <div className="my-3 grid gap-2 text-sm">
++        <label>Receipt format
++          <select className="block w-full border rounded-lg p-2" value={format}
++            onChange={(e) => { setFormat(e.target.value); localStorage.setItem("receiptFormat", e.target.value); }}>
++            {Object.keys(RECEIPT_FORMATS).map((f) => <option key={f}>{f}</option>)}
++          </select>
++        </label>
++        <label>Stamp wording (optional)
++          <input className="block w-full border rounded-lg p-2" maxLength={40} value={stamp}
++            placeholder="e.g. PAID" onChange={(e) => setStamp(e.target.value)} />
++        </label>
++      </div>
++
+       <datalist id="receipt-parts">
+         {items.slice(0, 300).map((it) => (
+           <option key={it.code} value={it.name || `${it.brand} ${it.model}`} />
+diff --git a/supabase/staff_profiles.sql b/supabase/staff_profiles.sql
+new file mode 100644
+index 0000000..1d76178
+--- /dev/null
++++ b/supabase/staff_profiles.sql
+@@ -0,0 +1,23 @@
++-- Run once in the Supabase SQL editor (needs the multishop user_shops table).
++create table if not exists public.staff_profiles (
++  user_id uuid primary key references auth.users on delete cascade,
++  full_name text, job_title text, about text, skills text, experience text, education text, phone text
++);
++create table if not exists public.attendance (
++  user_id uuid references auth.users on delete cascade,
++  day date default (now() at time zone 'Africa/Nairobi')::date,
++  primary key (user_id, day)
++);
++create or replace function public.shares_shop(p_user uuid) returns boolean
++language sql stable security definer set search_path = public as $$
++  select p_user = auth.uid() or exists (select 1 from user_shops
++    where user_id = p_user and shop_id in (select public.my_shop_ids()));
++$$;
++alter table public.staff_profiles enable row level security;
++alter table public.attendance enable row level security;
++create policy sp_read on public.staff_profiles for select to authenticated using (public.shares_shop(user_id));
++create policy sp_add on public.staff_profiles for insert to authenticated with check (user_id = auth.uid());
++create policy sp_edit on public.staff_profiles for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
++create policy att_read on public.attendance for select to authenticated using (public.shares_shop(user_id));
++create policy att_add on public.attendance for insert to authenticated
++  with check (user_id = auth.uid() and day = (now() at time zone 'Africa/Nairobi')::date);
