@@ -19,6 +19,7 @@ import {
 } from "./shopScope.js";
 import { toLoginEmail } from "./auth.js";
 import { shopName } from "./shopInfo.js";
+import { keyOf as requestKey } from "./requests.js";
 import {
   newRef, enqueueSale, queuedSales, removeSale, markFailed, bumpTries,
   isNetworkError, isAuthError, isOffline,
@@ -1643,6 +1644,70 @@ export function subscribeTransfers(onChange) {
   const ch = supabase
     .channel("transfers_rt")
     .on("postgres_changes", { event: "*", schema: "public", table: "transfers" }, onChange)
+    .subscribe();
+  return () => supabase.removeChannel(ch);
+}
+
+/* ============================================================
+   CUSTOMER REQUESTS — what people ask for at the counter.
+   A notebook: recording one does NOT change any stock count. The ranking and the
+   "did we have it" logic live in lib/requests.js; this is only the table.
+   `key` is the same ask in a standard form ("premio headlight toyota"), so
+   "Toyota Premio headlights" and "premio headlight" count as one thing.
+   ============================================================ */
+const REQUEST_OUTCOMES = ["sold", "had", "none"];
+
+function rowToRequest(r) {
+  return {
+    id: r.id,
+    ts: r.ts ? new Date(r.ts).getTime() : 0,
+    text: r.text || "",
+    key: r.key || requestKey(r.text),
+    outcome: REQUEST_OUTCOMES.includes(r.outcome) ? r.outcome : "none",
+    car: r.car || "",
+    phone: r.phone || "",
+    note: r.note || "",
+    by: r.by_name || "",
+  };
+}
+
+export async function fetchCustomerRequests(limit = 3000) {
+  const { data, error } = await shopFrom("customer_requests")
+    .select("*")
+    .order("ts", { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  return data.map(rowToRequest);
+}
+
+export async function addCustomerRequest({ text, outcome, car, phone, note }, byName) {
+  const clean = String(text || "").trim();
+  if (!clean) throw new Error("Type what the customer asked for.");
+  const { data, error } = await shopFrom("customer_requests")
+    .insert({
+      text: clean,
+      key: requestKey(clean),
+      outcome: REQUEST_OUTCOMES.includes(outcome) ? outcome : "none",
+      car: String(car || "").trim() || null,
+      phone: String(phone || "").trim() || null,
+      note: String(note || "").trim() || null,
+      by_name: byName || null,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return rowToRequest(data);
+}
+
+export async function deleteCustomerRequest(id) {
+  const { error } = await shopFrom("customer_requests").delete().eq("id", id);
+  if (error) throw error;
+}
+
+export function subscribeCustomerRequests(onChange) {
+  const ch = supabase
+    .channel("customer_requests_rt")
+    .on("postgres_changes", { event: "*", schema: "public", table: "customer_requests" }, onChange)
     .subscribe();
   return () => supabase.removeChannel(ch);
 }

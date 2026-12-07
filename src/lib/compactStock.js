@@ -37,7 +37,8 @@ const realSide = (s) => {
   return !v || /^not applicable$/i.test(v) ? "" : v;
 };
 
-export function compactBlock(list = []) {
+export function compactBlock(list = [], { fullCode = false } = {}) {
+  const label = (code) => (fullCode ? String(code || "").trim() : serialOf(code));
   const sidesSeen = new Set();
   for (const i of list) {
     const s = realSide(i.side);
@@ -65,8 +66,8 @@ export function compactBlock(list = []) {
     const none = [];
     for (const p of parts) {
       const s = realSide(p.side);
-      if (s) (cells[s] = cells[s] || []).push(serialOf(p.code));
-      else none.push(serialOf(p.code));
+      if (s) (cells[s] = cells[s] || []).push(label(p.code));
+      else none.push(label(p.code));
     }
     const shelves = [...new Set(parts.map((p) => String(p.location || "").trim()).filter((x) => x && x !== "Unassigned"))];
     const name = [first.brand, first.model, first.series].map((x) => String(x || "").trim()).filter(Boolean).join(" ")
@@ -84,7 +85,8 @@ export function compactBlock(list = []) {
       parts: parts.length,
     });
   }
-  rows.sort((a, b) => a.name.localeCompare(b.name) || a.years.localeCompare(b.years));
+  const abc = (x, y) => String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" });
+  rows.sort((a, b) => abc(a.name, b.name) || abc(a.years, b.years) || abc(a.detail, b.detail));
   return { cols, rows };
 }
 

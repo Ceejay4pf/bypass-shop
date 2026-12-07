@@ -6,7 +6,7 @@ import {
   Menu, Check, AlertTriangle, Clock, Zap, History, Loader2, Wifi, ArrowLeft,
   FileText, HelpCircle, Pencil, Printer, UserCheck, ShieldCheck, MessageCircle,
   Receipt, Wallet, ArrowRightLeft, ListPlus, Sun, Moon, Scale, ClipboardList,
-  Columns2, X, DollarSign, Store,
+  Columns2, X, DollarSign, Store, MessageSquarePlus,
 } from "lucide-react";
 import { useTheme } from "./lib/theme.js";
 import { SHOP_INFO } from "./lib/shopInfo.js";
@@ -36,7 +36,7 @@ import {
   SellTab, NotifyTab, ReportsTab, SettingsTab, QuotationTab, EditPartsTab,
   PricesTab,
   LowStockTab, PrintStockTab, ApprovalsTab, MyPermissionsTab, StaffFeedTab,
-  ReceiptTab, CreditAccountsTab, TransfersTab, CustomerOrdersTab,
+  ReceiptTab, CreditAccountsTab, TransfersTab, CustomerOrdersTab, RequestsTab,
 } from "./tabs.jsx";
 import { QuickTab, LedgerTab } from "./quick.jsx";
 import { FinanceTab } from "./finance.jsx";
@@ -65,6 +65,8 @@ const NAV = [
   /* What came in off the public parts list. Above Quotation and Receipt
      because that is what an order turns into. */
   { id: "orders", label: "Customer Orders", icon: ClipboardList },
+  /* What people ask for at the counter, and what the shop did not have. */
+  { id: "requests", label: "Customer Requests", icon: MessageSquarePlus },
   { id: "quote", label: "Quotation", icon: FileText },
   { id: "receipt", label: "Receipt", icon: Receipt },
   { id: "credit", label: "Credit Accounts", icon: Wallet },
@@ -1111,6 +1113,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
       )}
       {id === "credit" && <CreditAccountsTab user={user} admin={admin} />}
       {id === "transfers" && <TransfersTab items={items} user={user} admin={admin} />}
+      {id === "requests" && <RequestsTab items={items} user={user} admin={admin} />}
       {id === "feed" && (
         <StaffFeedTab
           userId={session.user.id}

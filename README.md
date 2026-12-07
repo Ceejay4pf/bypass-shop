@@ -247,7 +247,7 @@ auth) + Vercel (hosting). Works from anywhere, even with your laptop off.
 - `src/lib/shopInfo.js` — the shop details printed on every document
 - `src/lib/hooks.js` — live data hooks with realtime subscriptions
 - `supabase/schema.sql` — run this once to build the database
-- `supabase/receipts.sql`, `credit_accounts.sql`, `transfers.sql` — the later tables
+- `supabase/receipts.sql`, `credit_accounts.sql`, `transfers.sql`, `customer_requests.sql` — the later tables
 - `supabase/email_verification.sql` — emailed sign-up codes (see below)
 - `supabase/device_otp.sql` — a code on a phone the account has not been used on
 - `supabase/otp_login.sql` — signing in with a code *instead of* a password

@@ -302,6 +302,17 @@ export const HELP_TOPICS = [
     goAlt: { tab: "finance", options: { view: "expenses" }, label: "Record an expense" },
   },
   {
+    key: "requests",
+    test: /\b(customer requests?|most asked|asked for|people ask|customers ask|walk(?:ed)? away|didn'?t have)\b/,
+    title: "Customer requests",
+    lines: [
+      "Every time somebody asks for a part at the counter, record it — what they wanted and whether you had it. It takes one line and changes no stock.",
+      "The board ranks the most-asked things, and 'Only things we didn't have' shows the sales that walked away — the list worth stocking up for.",
+      "When somebody asks for the same thing again, tap +1 next to it instead of typing it out.",
+    ],
+    go: { tab: "requests", label: "Open Customer Requests" },
+  },
+  {
     key: "transfers",
     test: /\b(transfer|another (?:shop|branch)|second shop|branch|move stock)\b/,
     title: "Branch transfers",

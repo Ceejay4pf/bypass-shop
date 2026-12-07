@@ -1,7 +1,7 @@
 /* ---------------------------------------------------------
    "THIS SCREEN NEEDS ONE SETUP STEP" — telling the difference.
 
-   Two screens in this system are finished code sitting on a table that was
+   Some screens in this system are finished code sitting on a table that was
    never created in the live database. Until somebody pastes one file into the
    Supabase SQL editor, Branch Transfers and the staff directory answer every
    request with `Could not find the table 'public.transfers' in the schema
@@ -41,6 +41,12 @@ export const SETUP_STEPS = {
     screen: "Branch Transfers",
     file: "supabase/transfers.sql",
     what: "a record of stock taken to, or received from, another branch",
+  },
+  customer_requests: {
+    key: "customer_requests",
+    screen: "Customer Requests",
+    file: "supabase/customer_requests.sql",
+    what: "a notebook of what customers ask for at the counter, and the most-asked things",
   },
   staff_contacts: {
     key: "staff_contacts",
