@@ -12599,6 +12599,13 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
 /* Create a proper receipt for a completed sale: shop header (branch + main
    shop contacts, email, location), line items, totals, amount paid and
    change. Save to get a number, then print/PDF or send on WhatsApp. */
+const RECEIPT_FORMATS = {
+  Classic: "",
+  "Narrow (80mm roll)": "body{padding:4px;font-size:11px}.wrap{max-width:72mm}.brand{font-size:16px}table.top td{display:block;width:100%}",
+  Modern: "body{font-family:Verdana,sans-serif}table.top{border-bottom:0;border-top:10px solid #1B2430}table.top td{padding-top:12px}",
+  "Black & white": "body,body *{color:#000!important;background:transparent!important;border-color:#000!important;font-family:'Courier New',monospace}",
+};
+
 export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   /* A quotation the customer has come back to pay, or a batch of sales already
      recorded. Everything the document needs is in the draft, so this screen opens
@@ -12607,6 +12614,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   const [phone, setPhone] = useState(draft?.phone || "");
   const [discount, setDiscount] = useState(draft?.discount || "");
   const [method, setMethod] = useState("Cash");
+  const [format, setFormat] = useState(() => localStorage.getItem("receiptFormat") || "Classic");
+  const [stamp, setStamp] = useState("");
   /* M-PESA code / card slip / bank reference. It is printed on the paper so the
      customer and the shop can both match it to the payment; it is not stored. */
   const [payRef, setPayRef] = useState("");
@@ -13031,6 +13040,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   .mainshop { margin-top:6px; color:#5A6472; font-size:10.5px; text-align:center; }
   @media print { body { padding:0; } .wrap { max-width:none; } }
   ${docCss(shopAccent())}
+  ${RECEIPT_FORMATS[format] || ""}
+  .stamp { width:max-content; max-width:90%; margin:24px 0 0 auto; padding:8px 18px; border:4px double #B91C1C; color:#B91C1C; font-weight:800; font-size:20px; text-transform:uppercase; transform:rotate(-8deg); }
 </style></head>
 <body><div class="wrap">
   <table class="top"><tr>
@@ -13090,6 +13101,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
 
   <div class="foot">${escapeHtml(SHOP_INFO.footer || "")}</div>
   <div class="mainshop">A branch reporting to ${mainContacts}</div>
+${stamp.trim() ? `<div class="stamp">${escapeHtml(stamp.trim())}</div>` : ""}
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
@@ -13576,6 +13588,19 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
             )}
           </div>
         ))}
+      </div>
+
+      <div className="my-3 grid gap-2 text-sm">
+        <label>Receipt format
+          <select className="block w-full border rounded-lg p-2" value={format}
+            onChange={(e) => { setFormat(e.target.value); localStorage.setItem("receiptFormat", e.target.value); }}>
+            {Object.keys(RECEIPT_FORMATS).map((f) => <option key={f}>{f}</option>)}
+          </select>
+        </label>
+        <label>Stamp wording (optional)
+          <input className="block w-full border rounded-lg p-2" maxLength={40} value={stamp}
+            placeholder="e.g. PAID" onChange={(e) => setStamp(e.target.value)} />
+        </label>
       </div>
 
       <datalist id="receipt-parts">

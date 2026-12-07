@@ -25,6 +25,8 @@ import {
   screenAllowed, firstScreenFor, moduleLabel, orderScreens, moduleScreen,
 } from "./lib/shopModules.js";
 import * as api from "./lib/api.js";
+import StockSheet from "./StockSheet.jsx";
+import ProfileTab, { markPresent } from "./ProfileTab.jsx";
 import { generateCode, isLowStock } from "./data.js";
 import { cacheAge } from "./lib/stockCache.js";
 import { orderToDraft } from "./lib/receiptDraft.js";
@@ -78,6 +80,7 @@ const NAV = [
   { id: "finance", label: "Financial Statements", icon: Scale, admin: true },
   { id: "permissions", label: "My Permissions", icon: ShieldCheck, staffOnly: true },
   { id: "approvals", label: "Staff Approvals", icon: UserCheck, admin: true },
+  { id: "me", label: "Staff Profiles", icon: UserCheck },
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
@@ -398,6 +401,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
   // authorisation, so they never sit in the approval queue.
   const roleLogin = isRoleAccount(session);
   const [user, setUser] = useState(session.user.user_metadata?.full_name || "Staff");
+  useEffect(() => { if (!roleLogin) markPresent(session.user.id); }, [session.user.id, roleLogin]);
   /* Where a sign-in lands. Not always the dashboard: Quick Jet has no dashboard, so
      it opens on its parts list. See src/lib/shopModules.js. */
   const [tab, setTab] = useState(() => firstScreenFor(shop?.slug));
@@ -1137,6 +1141,8 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
       {id === "notify" && admin && (
         <NotifyTab notifications={notifications} admin={admin} onChanged={refreshAfterUndo} />
       )}
+      {id === "me" && <ProfileTab userId={session.user.id} userName={user} />}
+      {id === "print" && admin && <StockSheet items={items} byName={user} />}
       {id === "print" && <PrintStockTab items={items} categories={CATEGORIES} />}
       {id === "reports" && (
         <ReportsTab

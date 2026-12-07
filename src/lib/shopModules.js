@@ -105,7 +105,7 @@ export function shopHasEveryScreen(slug) {
 
 export function screenAllowed(slug, id) {
   const list = screensFor(slug);
-  return !list || list.includes(id);
+  return id === "me" || !list || list.includes(id);
 }
 
 /* What this shop calls a screen. `fallback` is NAV's own label, so a shop with no skin
