@@ -65,6 +65,9 @@ import { printDoc, printHtml } from "./financeUI.jsx";
 import { openDocument } from "./DocViewer.jsx";
 import { findDuplicateGroups, dupKey } from "./lib/duplicates.js";
 import { compactBlock } from "./lib/compactStock.js";
+import { summarizeByCar, positionsToShow, fitsFor, shareText, DOOR_POSITIONS, gridPositionsFor } from "./lib/carStock.js";
+import { gridStockHtml, fitGrid } from "./lib/gridStock.js";
+import { parseSellingList } from "./lib/sellingList.js";
 import { dayKey, receiptsOfDay, zReportHtml, refundSlipHtml, reminderMessage, reminderLink, oldestBucket, duplicateReceiptHtml } from "./lib/closing.js";
 import { kes as docKes, amountInWords, docCss, paperCss, shopBlock, mainLine, agingOf, ageingHtml, periodOf, addDays, longDate, longDateTime, shortDate } from "./lib/docKit.js";
 /* Which parts share a shelf, and what typing one price into that shelf would
@@ -1022,7 +1025,7 @@ function CategoryTile({ cat, count, inside = 0, onPick }) {
    src/lib/shopModules.js. The heading has to agree with the menu entry that got you
    here; a page calling itself something the menu does not is how somebody decides
    they have tapped the wrong thing. */
-export function SearchTab({ items, categories, onDelete, onPick, canEdit = false, initialQuery = "", screen = null }) {
+export function SearchTab({ items, categories, onDelete, onPick, user = "", canEdit = false, initialQuery = "", screen = null }) {
   // Step 1: pick a category (or "All"). Step 2: search within it.
   // null = nothing chosen yet (show the category picker first).
   /* Arriving with words already typed — the assistant sending somebody here
@@ -1041,6 +1044,28 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
   const [held, setHeld] = useState(null);
   // The part being removed — the sheet asks where the stock went first.
   const [removing, setRemoving] = useState(null);
+  // Said after a "customer asked for it, we had none" is logged from here.
+  const [loggedNote, setLoggedNote] = useState("");
+
+  /* A customer asked for something the shop does not hold: write it into Customer
+     Requests in one tap, so the "most asked, never in stock" list builds itself
+     instead of depending on somebody remembering to type it up later. Asks first -
+     it is one tap from a search screen and a mis-tap should not make a record. */
+  const logMissed = async (what, car = "") => {
+    const ok = await askConfirm({
+      title: "Log a customer request?",
+      message: `Record that a customer asked for "${what}"${car ? ` (${car})` : ""} and the shop did not have it.`,
+      confirmLabel: "Log it",
+      cancelLabel: "Not now",
+    });
+    if (!ok) return;
+    try {
+      await api.addCustomerRequest({ text: what, outcome: "none", car }, user);
+      setLoggedNote(`Logged: ${what}. It is in Customer Requests.`);
+    } catch (e) {
+      showError({ title: "Couldn't log the request", message: e?.message || String(e) });
+    }
+  };
 
   // How many items sit in each category, for the picker counts.
   const counts = useMemo(() => {
@@ -1179,6 +1204,15 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
           <div className="text-[#5A6472] text-[11px] italic">Press and hold a part for options</div>
         )}
       </div>
+      {loggedNote && (
+        <div className="mb-3 text-xs text-[#0F6B4D] bg-[#EEF7F3] border border-[#BFE3D3] rounded-md px-3 py-2 flex items-center justify-between gap-2">
+          <span>{loggedNote}</span>
+          <button type="button" onClick={() => setLoggedNote("")} className="text-[#0F6B4D]"><X size={13} /></button>
+        </div>
+      )}
+      {query.trim() && results.length > 0 && (
+        <CarStockSummary rows={results} allItems={items} categories={categories} onPick={setHeld} onMissing={logMissed} />
+      )}
       <div className="space-y-2">
         {results.map((it) => (
           <SearchResultRow
@@ -1190,7 +1224,18 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
           />
         ))}
         {results.length === 0 && (
-          <div className="text-[#5A6472] text-sm py-8 text-center">No part matches that search.</div>
+          <div className="text-[#5A6472] text-sm py-8 text-center">
+            No part matches that search.
+            {query.trim() && (
+              <button
+                type="button"
+                onClick={() => logMissed(query.trim())}
+                className="block mx-auto mt-3 text-[#2563EB] font-semibold text-xs border border-[#DEE3E9] rounded px-3 py-1.5"
+              >
+                A customer asked for this — log it as a request
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -1259,6 +1304,183 @@ export function SearchTab({ items, categories, onDelete, onPick, canEdit = false
           onClose={() => setRemoving(null)}
           onConfirm={(info) => onDelete(removing.code, info)}
         />
+      )}
+    </div>
+  );
+}
+
+/* ======================= WHAT THE SHOP HOLDS FOR A CAR =======================
+   Above the search results: one card per exact car (same make, model and years),
+   with every section under it and every position counted - "Doors: Front Left 1,
+   Front Right 2, Rear Left 0, Rear Right 1". It reads the same rows the result
+   cards below it are made from, so the two can never disagree. Only drawn when
+   somebody has typed something, so the plain category screen stays as it was. */
+function CarStockSummary({ rows, allItems = [], categories, onPick, onMissing }) {
+  const [openKey, setOpenKey] = useState("");
+  // Which position's parts are listed under its section (when it is several parts).
+  const [listed, setListed] = useState("");
+  const cars = useMemo(() => summarizeByCar(rows, categories), [rows, categories]);
+  if (!cars.length) return null;
+  const MAX = 4;
+  const shown = cars.slice(0, MAX);
+
+  /* Send what is in stock to a customer. The phone's own share sheet when it has
+     one (WhatsApp, SMS, anything), otherwise straight into WhatsApp. */
+  const send = async (car, fits) => {
+    const text = shareText(car, fits, SHOP_INFO?.branch?.name || "");
+    try {
+      if (navigator.share) { await navigator.share({ text }); return; }
+    } catch (e) {
+      if (e?.name === "AbortError") return;   // they closed the sheet - not an error
+    }
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener");
+  };
+
+  /* One chip. One part behind it opens that part's options straight away; several
+     (a silver door and a black one) list them first so the right one is chosen. */
+  const Chip = ({ p, id, sec, car }) => {
+    const live = p.qty > 0;
+    /* A position the shop has none of is still tappable: that is the moment a
+       customer has just asked for it, and it logs the request. */
+    const missable = !live && onMissing && POSITIONED_CATS.includes(sec.cat);
+    return (
+      <button
+        type="button"
+        disabled={live ? !onPick : !missable}
+        title={missable ? "None in stock - tap to log that a customer asked for it" : undefined}
+        onClick={() => {
+          if (!live) {
+            onMissing(
+              `${p.side} ${sec.label}`,
+              [car.brand, car.model, car.years].filter(Boolean).join(" ")
+            );
+            return;
+          }
+          p.items.length === 1 ? onPick(p.items[0]) : setListed(listed === id ? "" : id);
+        }}
+        className={`text-[11px] rounded px-2 py-1 border ${
+          live
+            ? "bg-[#EEF7F3] border-[#BFE3D3] text-[#0F6B4D] active:brightness-95"
+            : "bg-[#F6F7F9] border-dashed border-[#CBD1D8] text-[#8A93A0]"
+        }`}
+      >
+        {p.side ? `${p.side}: ` : ""}<span className="font-bold">{p.qty}</span>
+        {p.items.length > 1 && <span className="opacity-70"> · {p.items.length} parts</span>}
+      </button>
+    );
+  };
+
+  const Section = ({ sec, car }) => (
+    <div>
+      <div className="flex items-baseline justify-between mb-1">
+        <span className="text-xs font-bold text-[#1B2430]">{sec.label}</span>
+        <span className="text-[11px] text-[#5A6472]">{sec.total} in all</span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {positionsToShow(sec).map((p) => (
+          <Chip key={p.side || "none"} p={p} sec={sec} car={car} id={`${car.key}|${sec.cat}|${p.side}`} />
+        ))}
+      </div>
+      {(() => {
+        const spots = gridPositionsFor(sec.cat);
+        if (!spots) return null;
+        const four = positionsToShow(sec).filter((p) => spots.includes(p.side));
+        const missing = four.filter((p) => p.qty === 0).map((p) => p.side);
+        if (!missing.length || missing.length === four.length) return null;
+        return (
+          <div className="text-[11px] text-[#B45309] mt-1.5">
+            Missing: {missing.join(", ")}
+          </div>
+        );
+      })()}
+      {positionsToShow(sec).map((p) => {
+        const id = `${car.key}|${sec.cat}|${p.side}`;
+        return listed === id && p.items.length > 1 ? (
+          <div key={id} className="mt-1.5 rounded border border-[#DEE3E9] divide-y divide-[#EEF2F6]">
+            {p.items.map((it) => (
+              <button
+                key={it.code}
+                type="button"
+                onClick={() => onPick?.(it)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11px] text-[#1B2430]"
+              >
+                <span className="font-mono text-[#2563EB]">{it.code}</span>
+                <span className="flex-1 text-[#5A6472] truncate">
+                  {[it.color, it.condition].filter(Boolean).join(" · ")}
+                </span>
+                <span className="font-bold">{it.qty}</span>
+              </button>
+            ))}
+          </div>
+        ) : null;
+      })}
+    </div>
+  );
+
+  return (
+    <div className="mb-4 space-y-2">
+      {shown.map((car) => {
+        const open = openKey === car.key || cars.length === 1;
+        const fits = open ? fitsFor(car, allItems.length ? allItems : rows, categories) : { covers: [], overlaps: [] };
+        return (
+          <div key={car.key} className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg overflow-hidden">
+            <div className="flex items-center">
+              <button
+                type="button"
+                onClick={() => setOpenKey(open && cars.length > 1 ? "" : car.key)}
+                className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 text-left"
+              >
+                <span className="flex-1 min-w-0">
+                  <span className="block font-semibold text-[#1B2430] text-sm truncate">
+                    {[car.brand, car.model].filter(Boolean).join(" ") || "Car not named"}
+                    {car.years ? ` · ${car.years}` : " · year not recorded"}
+                  </span>
+                  <span className="block text-[11px] text-[#5A6472]">
+                    {car.total} piece{car.total !== 1 ? "s" : ""} in {car.sections.length} section{car.sections.length !== 1 ? "s" : ""}
+                  </span>
+                </span>
+                {cars.length > 1 && <ChevronRight size={15} className={`text-[#5A6472] transition ${open ? "rotate-90" : ""}`} />}
+              </button>
+              {open && (
+                <button
+                  type="button"
+                  onClick={() => send(car, fits)}
+                  title="Send what is in stock for this car"
+                  className="shrink-0 mr-2 flex items-center gap-1 text-[11px] font-semibold text-[#15926A] border border-[#BFE3D3] rounded px-2 py-1"
+                >
+                  <Send size={12} /> Share
+                </button>
+              )}
+            </div>
+            {open && (
+              <div className="px-3 pb-3 space-y-2.5 border-t border-[#EEF2F6] pt-2.5">
+                {car.sections.map((sec) => <Section key={sec.cat} sec={sec} car={car} />)}
+
+                {fits.covers.map((c) => (
+                  <div key={c.key} className="rounded-md bg-[#F3F7FE] border border-[#D5E2FA] p-2.5 space-y-2">
+                    <div className="text-[11px] font-semibold text-[#1D4ED8]">
+                      Also fits — listed as {c.years}
+                    </div>
+                    {c.sections.map((sec) => <Section key={sec.cat} sec={sec} car={c} />)}
+                  </div>
+                ))}
+                {fits.overlaps.map((c) => (
+                  <div key={c.key} className="rounded-md bg-[#FFF8EC] border border-[#F3DDB0] p-2.5 space-y-2">
+                    <div className="text-[11px] font-semibold text-[#B45309]">
+                      May fit — listed as {c.years}, only part of it covers {car.years}. Check before selling.
+                    </div>
+                    {c.sections.map((sec) => <Section key={sec.cat} sec={sec} car={c} />)}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {cars.length > MAX && (
+        <div className="text-[11px] text-[#5A6472] italic">
+          {cars.length - MAX} more car{cars.length - MAX !== 1 ? "s" : ""} match — add the model or year to narrow it down.
+        </div>
       )}
     </div>
   );
@@ -2135,6 +2357,18 @@ export function PrintStockTab({ items, categories }) {
      On by default: it is the biggest single saving of paper, because a pair is
      one row instead of two and the make, model and years are printed once. */
   const [compact, setCompact] = useState(true);
+  /* THE GRID: the default way to print. Many columns on one sheet, numbered, one
+     entry per car. Part numbers are OFF unless asked for. */
+  const [layoutMode, setLayoutMode] = useState("grid"); // grid | table
+  const [gridCols, setGridCols] = useState("auto");     // auto | 1 | 2 | 3 | 4
+  const [gridPages, setGridPages] = useState(1);        // 1 | 2 | 3 | "auto"
+  const [showCodes, setShowCodes] = useState(false);
+  const gridPlan = useMemo(
+    () => (layoutMode === "grid" && printBlocks.length
+      ? fitGrid(printBlocks, { showCodes, colsChoice: gridCols, target: gridPages })
+      : null),
+    [layoutMode, printBlocks, showCodes, gridCols, gridPages]
+  );
 
   /* The folded rows, worked out once and used for the page estimate, so the screen
      cannot promise fewer sheets than get printed. */
@@ -2197,6 +2431,27 @@ export function PrintStockTab({ items, categories }) {
   const openPdf = () => {
     const today = new Date().toLocaleDateString("en-KE", { day: "2-digit", month: "long", year: "numeric" });
 
+    if (layoutMode === "grid") {
+      const stampG = () =>
+        stampSvg({ shop: SHOP_INFO.branch.name.toUpperCase(), line: "BRANCH STOCK", date: today.toUpperCase() });
+      const { html } = gridStockHtml({
+        blocks: printBlocks,
+        title: dateMode === "all" ? headline() : `${headline()} · ${dateLabel()}`,
+        today,
+        shopName: SHOP_INFO.branch.name,
+        eyebrow: SHOP_INFO.eyebrow,
+        accent: shopAccent(),
+        totalItems: filtered.length,
+        showCodes,
+        colsChoice: gridCols,
+        target: gridPages,
+        watermark: stampOn ? watermarkHtml(stampG, WATERMARKS_PER_PAGE) : "",
+        watermarkCss: stampOn ? watermarkCss() : "",
+      });
+      openDocument(html);
+      return;
+    }
+
     /* Quantity and price are deliberately NOT printed. This is the list of what
        the shop has, and it gets handed to customers and taken to other branches
        - what each part sells for is the shop's business, and a quantity printed
@@ -2207,7 +2462,7 @@ export function PrintStockTab({ items, categories }) {
     const tableFor = (list, cat) =>
       `<table>
           <thead><tr>
-            <th class="c">#</th><th>Code</th><th>Item</th><th>Side</th><th>Color</th>
+            <th class="c">#</th>${showCodes ? "<th>Code</th>" : ""}<th>Item</th><th>Side</th><th>Color</th>
             <th>Location</th><th>Date added</th>
           </tr></thead>
           <tbody>${list
@@ -2215,7 +2470,7 @@ export function PrintStockTab({ items, categories }) {
               const { hand } = splitSide(cat, i.side);
               return `<tr>
               <td class="c">${idx + 1}</td>
-              <td class="mono">${escapeHtml(i.code)}</td>
+              ${showCodes ? `<td class="mono">${escapeHtml(i.code)}</td>` : ""}
               <td>${escapeHtml(i.name || `${i.brand || ""} ${i.model || ""}`)}</td>
               <td>${escapeHtml(hand || i.side || "")}</td>
               <td>${escapeHtml(i.color || "")}</td>
@@ -2238,7 +2493,7 @@ export function PrintStockTab({ items, categories }) {
             .filter(Boolean)
             .join(" · ");
           return `<div class="r">
-            <div><span class="c1">${escapeHtml(i.code)}</span> <span class="c2">${escapeHtml(
+            <div>${showCodes ? `<span class="c1">${escapeHtml(i.code)}</span> ` : ""}<span class="c2">${escapeHtml(
               i.name || `${i.brand || ""} ${i.model || ""}`
             )}</span></div>
             ${rest ? `<div class="c3">${idx + 1}. ${escapeHtml(rest)}</div>` : ""}
@@ -2252,7 +2507,7 @@ export function PrintStockTab({ items, categories }) {
     const compactFor = ({ cols, rows }) => {
       const cell = (serials) =>
         serials && serials.length
-          ? `<td class="c ok">&#10003; <span class="sn">${escapeHtml(serials.join(", "))}</span></td>`
+          ? `<td class="c ok">&#10003; ${showCodes ? `<span class="sn">${escapeHtml(serials.join(", "))}</span>` : serials.length > 1 ? `<span class="sn">&times;${serials.length}</span>` : ""}</td>`
           : `<td class="c no">&mdash;</td>`;
       const hasNone = rows.some((r) => r.none.length);
       const hasDetail = rows.some((r) => r.detail);
@@ -2490,7 +2745,94 @@ ${stampOn ? watermarkHtml(stamp, WATERMARKS_PER_PAGE) : ""}
         </Field>
       )}
 
-      {/* ---------- HOW MANY SHEETS ----------
+      {/* ---------- LAYOUT ---------- */}
+      <Field label="Part numbers">
+        <button
+          onClick={() => setShowCodes((v) => !v)}
+          className={`w-full text-left px-3 py-2.5 rounded-md border flex items-center gap-2.5 text-sm ${
+            showCodes ? "bg-[#2563EB0A] border-[#2563EB]" : "bg-[#FFFFFF] border-[#DEE3E9]"
+          }`}
+        >
+          <span className={showCodes ? "text-[#2563EB]" : "text-[#5A6472]"}>
+            {showCodes ? <CheckSquare size={17} /> : <Square size={17} />}
+          </span>
+          <span className="flex-1 min-w-0">
+            <span className={`block ${showCodes ? "font-semibold text-[#1B2430]" : "text-[#5A6472]"}`}>
+              {showCodes ? "Printing part numbers" : "Part numbers hidden"}
+            </span>
+            <span className="block text-[11px] text-[#5A6472] leading-snug">
+              Tap to {showCodes ? "hide" : "show"} them. Hidden is shorter and cleaner for customers.
+            </span>
+          </span>
+        </button>
+      </Field>
+
+      <Field label="Layout">
+        <div className="grid grid-cols-2 gap-2">
+          {[["grid", "Grid — many columns"], ["table", "Classic table"]].map(([k, l]) => (
+            <button
+              key={k}
+              onClick={() => setLayoutMode(k)}
+              className={`px-3 py-2 rounded-md text-xs font-semibold border ${
+                layoutMode === k ? "bg-[#2563EB] text-[#F3F5F8] border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"
+              }`}
+            >
+              {l}
+            </button>
+          ))}
+        </div>
+
+        {layoutMode === "grid" && (
+          <div className="mt-3 space-y-3">
+            <div>
+              <div className="text-[11px] font-semibold text-[#5A6472] mb-1.5">Columns across the page</div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {["auto", 1, 2, 3, 4].map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => setGridCols(c)}
+                    className={`py-2 rounded-md text-xs font-bold border ${
+                      gridCols === c ? "bg-[#1B2430] text-white border-[#1B2430]" : "border-[#DEE3E9] text-[#5A6472]"
+                    }`}
+                  >
+                    {c === "auto" ? "Auto" : c}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] font-semibold text-[#5A6472] mb-1.5">Fit it on</div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[1, 2, 3, 4, "auto"].map((p) => (
+                  <button
+                    key={p}
+                    onClick={() => setGridPages(p)}
+                    className={`py-2 rounded-md text-xs font-bold border ${
+                      gridPages === p ? "bg-[#1B2430] text-white border-[#1B2430]" : "border-[#DEE3E9] text-[#5A6472]"
+                    }`}
+                  >
+                    {p === "auto" ? "Auto" : `${p} pg`}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-[11px] text-[#5A6472] leading-relaxed">
+              One entry per car, numbered, with Left / Right on the same line. The biggest readable
+              type that fits is chosen for you.
+              {gridPlan && (
+                <span className={`block mt-1 font-semibold ${gridPlan.overflow ? "text-[#B25E14]" : "text-[#1B2430]"}`}>
+                  {gridPlan.count} entries · {gridPlan.cols} column{gridPlan.cols === 1 ? "" : "s"} · {gridPlan.f}px type · {gridPlan.pages.length} page{gridPlan.pages.length === 1 ? "" : "s"}
+                  {gridPlan.overflow ? ` (will not fit ${gridPlan.wanted} — smallest type used)` : ""}
+                </span>
+              )}
+            </p>
+          </div>
+        )}
+      </Field>
+
+      {layoutMode === "table" && (
+        <>
+      {/* ---------- HOW MANY SHEETS (classic table) ----------
           The whole shop used to print at one size, which for 600 parts is a
           stack nobody carries round a yard. The row height is now a choice, and
           the number of sheets is worked out before anything is printed so the
@@ -2580,6 +2922,9 @@ ${stampOn ? watermarkHtml(stamp, WATERMARKS_PER_PAGE) : ""}
         </button>
       </Field>
 
+        </>
+      )}
+
       <Field label="Stamp">
         <button
           onClick={() => setStampOn((v) => !v)}
@@ -2614,7 +2959,9 @@ ${stampOn ? watermarkHtml(stamp, WATERMARKS_PER_PAGE) : ""}
         <div className="flex items-center justify-between mt-1">
           <span className="text-[#5A6472]">Sheets of paper</span>
           <span className="font-bold text-[#2563EB]">
-            about {pages} <span className="font-normal text-[#5A6472] text-xs">at {density.label.toLowerCase()}</span>
+            {layoutMode === "grid" && gridPlan
+              ? <>{gridPlan.pages.length} <span className="font-normal text-[#5A6472] text-xs">in {gridPlan.cols} column{gridPlan.cols === 1 ? "" : "s"}</span></>
+              : <>about {pages} <span className="font-normal text-[#5A6472] text-xs">at {density.label.toLowerCase()}</span></>}
           </span>
         </div>
         <div className="flex items-center justify-between mt-1">
@@ -2622,7 +2969,7 @@ ${stampOn ? watermarkHtml(stamp, WATERMARKS_PER_PAGE) : ""}
           <span className="text-xs font-semibold text-[#1B2430]">{dateLabel()}</span>
         </div>
         <p className="text-xs text-[#5A6472] mt-2 leading-relaxed">
-          The PDF lists code, item, side, colour, location and date added —
+          The list shows the car, side and shelf{showCodes ? ", with part numbers" : ""} —
           <span className="font-semibold"> no quantity and no price</span>, so it can be handed to a
           customer or sent to another branch as it is. On a phone the print dialog has a
           “Save as PDF” option you can then share on WhatsApp.
@@ -3898,7 +4245,7 @@ function CommandBox({ items, categories, sales = [], salesReady = true, user, ad
 }
 
 /* ======================= ADD ITEM ======================= */
-export function AddItemTab({ items, categories, sales = [], salesReady = true, onAdd, user, admin = false, canEdit = false, canDelete = false, onChanged, onGo }) {
+export function AddItemTab({ items, categories, sales = [], salesReady = true, onAdd, onAddStock, user, admin = false, canEdit = false, canDelete = false, onChanged, onGo }) {
   const [cat, setCat] = useState(categories[0]?.key || "");
   const [brand, setBrand] = useState("");
   const [model, setModel] = useState("");
@@ -3910,6 +4257,14 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
   const [color, setColor] = useState("");
   const [price, setPrice] = useState("");
   const [qty, setQty] = useState("");
+  /* For doors and the other two-ended sections: how many of EACH position, typed
+     in one go ("front right: 2"). Saved as one part per position that has a
+     count, so each keeps its own code and its own number on the shelf. */
+  const [posQty, setPosQty] = useState({});
+  /* Other parts for the SAME car, ticked from the suggestion list and saved in
+     the same go: { HDL: { counts: { Left: "2" }, qty: "", price: "" } }. A part is
+     ticked when it has a key here. */
+  const [extras, setExtras] = useState({});
   /* Blank, not "3". A pre-filled 3 was never a decision anybody made — it just
      sat in the box — and it put every one-off body part into the reorder list for
      ever. Blank means "warn me when it's finished", which is right for a part the
@@ -3925,6 +4280,38 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
   const [err, setErr] = useState("");
 
   const brandModels = BRANDS.find((b) => b.name.toLowerCase() === brand.toLowerCase())?.models || [];
+  /* Doors take four counts, headlights / tail lights / mirrors take Left and
+     Right, anything else is one count (null). */
+  const gridPositions = gridPositionsFor(cat);
+  /* PARTS TO SUGGEST FOR THIS CAR. First whatever the shop already holds for the
+     same make and model (any year), most-filed first, then the usual body parts.
+     Nothing is ticked for you: the list only saves remembering what to ask. */
+  const suggested = useMemo(() => {
+    if (!brand.trim() && !model.trim()) return [];
+    const n = (v) => String(v || "").trim().toLowerCase();
+    const tally = new Map();
+    for (const it of items) {
+      if (n(it.brand) !== n(brand) || n(it.model) !== n(model)) continue;
+      tally.set(it.cat, (tally.get(it.cat) || 0) + 1);
+    }
+    const known = new Set(categories.map((c) => c.key));
+    const order = [...tally.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+    const usual = ["DOR", "HDL", "TLL", "BNT", "BOT", "FBM", "RBM", "SMI", "SMN", "GRL", "WNL", "WNR"];
+    return [...new Set([...order, ...usual])]
+      .filter((k) => k !== cat && known.has(k))
+      .slice(0, 12)
+      .map((k) => ({ key: k, label: categories.find((c) => c.key === k)?.label || k, filed: tally.get(k) || 0 }));
+  }, [items, categories, brand, model, cat]);
+  const toggleExtra = (k) =>
+    setExtras((prev) => {
+      const next = { ...prev };
+      if (next[k]) delete next[k];
+      else next[k] = { counts: {}, qty: "", price: "" };
+      return next;
+    });
+  const patchExtra = (k, patch) => setExtras((prev) => ({ ...prev, [k]: { ...prev[k], ...patch } }));
+  /* The side an extra part with no positions is filed under. */
+  const plainSideFor = (k) => (k === "WNL" ? "Left" : k === "WNR" ? "Right" : "Not Applicable");
   /* The side belongs in the preview because it belongs in the saved code. Left
      out, the label staff were shown ("DOR-HON-CRV-XX-0293") was not the label
      that got printed ("DOR-HON-CRV-XX-FL-0293"). */
@@ -3950,16 +4337,34 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
        it is - the shop has 90 filed that way already and no way to tell them
        apart on the shelf. Everything else here can be filled in later; this
        can't, because nobody will remember. */
-    const needs = sideMissing(cat, side);
+    const byPosition = !!gridPositions;
+    const chosenPositions = byPosition
+      ? gridPositions.filter((p) => Number(posQty[p]) > 0)
+      : [];
+    const needs = byPosition ? [] : sideMissing(cat, side);
+    if (byPosition && !chosenPositions.length) {
+      setErr(`Type how many there are for at least one position - for example ${gridPositions[gridPositions.length > 2 ? 1 : 0]}: 2.`);
+      return;
+    }
+    for (const k of Object.keys(extras)) {
+      const ex = extras[k];
+      const gp = gridPositionsFor(k);
+      const total = gp ? gp.reduce((n, p) => n + (Number(ex.counts?.[p]) || 0), 0) : Number(ex.qty) || 1;
+      if (total < 1) {
+        setErr(`Type a count for ${categories.find((c) => c.key === k)?.label || k}, or untick it.`);
+        return;
+      }
+    }
     if (needs.length) {
       setErr(`Say ${needs.join(" and ")} for this part - it is the only thing that tells it from the other one.`);
       return;
     }
     setErr("");
-    const catLabel = categories.find((c) => c.key === cat)?.label || "";
+    const labelOf = (k) => categories.find((c) => c.key === k)?.label || "";
+    const catLabel = labelOf(cat);
     const nameParts = [brand.trim(), model.trim()].filter(Boolean).join(" ");
-    const build = (theSide) => ({
-      cat,
+    const build = (theSide, howMany, forCat = cat, forPrice = price) => ({
+      cat: forCat,
       brand: brand.trim(),
       model: model.trim(),
       series: series.trim(),
@@ -3971,33 +4376,86 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
       side: theSide,
       color: color.trim(),
       name:
-        `${catLabel}${nameParts ? " — " + nameParts : ""}${
+        `${labelOf(forCat)}${nameParts ? " — " + nameParts : ""}${
           color.trim() ? ` (${color.trim()})` : ""
         }`.trim(),
-      price: Number(price) || 0,
+      price: Number(forPrice) || 0,
       /* A part being written into the system is a part the shop is holding, so
          one is the smallest true quantity. Blank used to save as 0, and "0 in
          stock" on a shelf that has the part on it reads as sold out - staff
          turned customers away over it. Only a sale or a deduction reaches zero. */
-      qty: Math.max(1, Number(qty) || 0),
+      qty: Math.max(1, howMany != null ? Number(howMany) || 0 : Number(qty) || 0),
       /* Blank stays blank rather than becoming a number — see reorderLevel() in
          data.js. Left empty, the part is only flagged once it's finished, which
          is what "one bonnet on the shelf" needs. */
       min: min.trim() === "" ? null : Number(min) || LOW_STOCK_THRESHOLD,
       location: previewLoc,
       notes: notes.trim(),
-      images,
+      images: forCat === cat ? images : [],
       status: "Active",
     });
-    /* A pair is two parts: Left and Right, each with its own code and count, so
-       one can be sold while the other stays on the shelf with its side on it. */
-    if (canSplitPair(cat, side)) {
-      await onAdd(build("Left"));
-      await onAdd(build("Right"));
-    } else {
-      await onAdd(build(side));
+    /* What is to be saved, as (side, how many) lines. A pair is two parts, Left and
+       Right, each with its own code and count, so one can be sold while the other
+       stays on the shelf with its side on it. A door position is one part holding
+       however many were typed: Front Right x2 is one part, not two and not a note. */
+    const each = Math.max(1, Number(qty) || 0);
+    const mainPlan = byPosition
+      ? chosenPositions.map((p) => ({ side: p, n: Number(posQty[p]) }))
+      : canSplitPair(cat, side)
+        ? [{ side: "Left", n: each }, { side: "Right", n: each }]
+        : [{ side, n: each }];
+    const plan = mainPlan.map((l) => ({ ...l, cat, price }));
+    /* The ticked extras, as the same kind of line: one per position that has a
+       count, or one line for a part with no positions. */
+    for (const k of Object.keys(extras)) {
+      const ex = extras[k];
+      const gp = gridPositionsFor(k);
+      if (gp) {
+        for (const p of gp) {
+          const c = Number(ex.counts?.[p]) || 0;
+          if (c > 0) plan.push({ cat: k, side: p, n: c, price: ex.price });
+        }
+      } else {
+        plan.push({ cat: k, side: plainSideFor(k), n: Math.max(1, Number(ex.qty) || 0), price: ex.price });
+      }
+    }
+
+    /* THE SAME PART, ALREADY ON THE SHELF. Same section, car, years, side,
+       condition and colour is the same part - a second front-right door for the
+       same car should raise the count of the first, not become a second line
+       that has to be found and added up. Ask once per line: "keep it separate" is
+       a real answer (a different supplier, a different bin). All the questions are
+       asked BEFORE anything is saved, so cancelling halfway leaves nothing half-done. */
+    const yf = Number(yearFrom) || null;
+    const yt = Number(yearTo) || yf;
+    const norm = (v) => String(v || "").trim().toLowerCase();
+    const sameAs = (it, sd, ofCat) =>
+      it.cat === ofCat && norm(it.brand) === norm(brand) && norm(it.model) === norm(model) &&
+      (Number(it.yearFrom) || null) === yf && (Number(it.yearTo) || Number(it.yearFrom) || null) === yt &&
+      norm(it.side) === norm(sd) && norm(it.condition) === norm(condition) && norm(it.color) === norm(color);
+    if (onAddStock) {
+      for (const line of plan) {
+        const found = items.find((it) => sameAs(it, line.side, line.cat));
+        if (!found) continue;
+        const merge = await askConfirm({
+          title: "Already on the shelf",
+          message:
+            `You already have ${found.qty} of ${[line.side === "Not Applicable" ? "" : line.side, labelOf(line.cat)].filter(Boolean).join(" ")} for ` +
+            `${nameParts}${yf ? ` ${yf}${yt && yt !== yf ? "–" + yt : ""}` : ""} (${found.code}). ` +
+            `Add ${line.n} to it, or save these as a separate part?`,
+          confirmLabel: `Add ${line.n} to it`,
+          cancelLabel: "Save separately",
+        });
+        if (merge) line.mergeInto = found.code;
+      }
+    }
+    for (const line of plan) {
+      if (line.mergeInto) await onAddStock(line.mergeInto, line.n);
+      else await onAdd(build(line.side, line.n, line.cat, line.price));
     }
     // reset
+    setPosQty({});
+    setExtras({});
     setBrand(""); setModel(""); setSeries(""); setYearFrom(""); setYearTo("");
     setColor(""); setPrice(""); setQty(""); setNotes(""); setImages([]);
     setWarehouse(""); setRack(""); setShelf(""); setBin("");
@@ -4084,15 +4542,17 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
             </select>
           </Field>
         </div>
-        <div className="flex-1">
-          <Field label="Side">
-            <select value={side} onChange={(e) => setSide(e.target.value)} className={inputCls}>
-              {sidesFor(cat, side).map((s) => (
-                <option key={s} value={s}>{s === "Pair" && canSplitPair(cat, "Pair") ? "Pair — saves Left + Right as 2 parts" : s}</option>
-              ))}
-            </select>
-          </Field>
-        </div>
+        {!gridPositions && (
+          <div className="flex-1">
+            <Field label="Side">
+              <select value={side} onChange={(e) => setSide(e.target.value)} className={inputCls}>
+                {sidesFor(cat, side).map((s) => (
+                  <option key={s} value={s}>{s === "Pair" && canSplitPair(cat, "Pair") ? "Pair — saves Left + Right as 2 parts" : s}</option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        )}
         <div className="flex-1">
           <Field label="Color">
             <input value={color} onChange={(e) => setColor(e.target.value)} placeholder="Silver" className={inputCls} />
@@ -4100,23 +4560,128 @@ export function AddItemTab({ items, categories, sales = [], salesReady = true, o
         </div>
       </div>
 
+      {gridPositions && (
+        <div className="mb-4 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3">
+          <div className="text-[#1B2430] text-sm font-semibold mb-0.5">Which ones, and how many?</div>
+          <div className="text-[#5A6472] text-xs mb-3">
+            Type the number you have of each {gridPositions.length > 2 ? "position" : "side"}. Leave it empty if you have none.
+            Each one is saved as its own part with its own code and count, so the system
+            can tell you exactly how many {gridPositions.length > 2 ? "front-right doors" : "left and right ones"} are on the shelf.
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            {gridPositions.map((p) => (
+              <label key={p} className="block">
+                <span className="block text-[11px] font-semibold text-[#5A6472] mb-1">{p}</span>
+                <input
+                  type="number"
+                  min="0"
+                  inputMode="numeric"
+                  value={posQty[p] ?? ""}
+                  onChange={(e) => setPosQty((prev) => ({ ...prev, [p]: e.target.value }))}
+                  placeholder="0"
+                  className={inputCls}
+                />
+              </label>
+            ))}
+          </div>
+          <div className="text-[#5A6472] text-xs mt-2">
+            Total:{" "}
+            <span className="font-semibold text-[#1B2430]">
+              {gridPositions.reduce((n, p) => n + (Number(posQty[p]) || 0), 0)}
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="flex gap-3">
         <div className="flex-1">
           <Field label="Price (KES) — optional">
             <input type="number" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="Add later if unknown" className={inputCls} />
           </Field>
         </div>
-        <div className="flex-1">
-          <Field label="Starting qty">
-            <input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="1" className={inputCls} />
-          </Field>
-        </div>
+        {!gridPositions && (
+          <div className="flex-1">
+            <Field label="Starting qty">
+              <input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} placeholder="1" className={inputCls} />
+            </Field>
+          </div>
+        )}
         <div className="flex-1">
           <Field label="Low-stock at" hint="Leave blank to be warned when it's finished. Set a number only for a fast mover you reorder early.">
             <input type="number" min="0" value={min} onChange={(e) => setMin(e.target.value)} placeholder="when finished" className={inputCls} />
           </Field>
         </div>
       </div>
+
+      {suggested.length > 0 && (
+        <div className="mb-4 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md p-3">
+          <div className="text-[#1B2430] text-sm font-semibold mb-0.5">
+            Adding more for {[brand.trim(), model.trim()].filter(Boolean).join(" ")}{Number(yearFrom) ? ` ${yearFrom}${Number(yearTo) && Number(yearTo) !== Number(yearFrom) ? "–" + yearTo : ""}` : ""}?
+          </div>
+          <div className="text-[#5A6472] text-xs mb-2">
+            Tick the parts you also have for this car and they are saved together with this one.
+            They share the car, years, condition and colour above; give each its own count and price.
+            Parts marked with a number are already on your shelf for this car.
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {suggested.map((s) => {
+              const on = !!extras[s.key];
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => toggleExtra(s.key)}
+                  aria-pressed={on}
+                  className={`px-2.5 py-1.5 rounded-full text-xs font-semibold border ${on ? "bg-[#2563EB] text-white border-[#2563EB]" : "bg-white text-[#1B2430] border-[#DEE3E9]"}`}
+                >
+                  {on ? "✓ " : "+ "}{s.label}{s.filed ? ` (${s.filed})` : ""}
+                </button>
+              );
+            })}
+          </div>
+          {suggested.filter((s) => extras[s.key]).map((s) => {
+            const ex = extras[s.key];
+            const gp = gridPositionsFor(s.key);
+            return (
+              <div key={s.key} className="mt-3 bg-white border border-[#DEE3E9] rounded-md p-2.5">
+                <div className="text-xs font-bold text-[#1B2430] mb-1.5">{s.label}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {gp ? gp.map((p) => (
+                    <label key={p} className="block">
+                      <span className="block text-[11px] font-semibold text-[#5A6472] mb-1">{p}</span>
+                      <input
+                        type="number" min="0" inputMode="numeric" placeholder="0"
+                        value={ex.counts?.[p] ?? ""}
+                        onChange={(e) => patchExtra(s.key, { counts: { ...ex.counts, [p]: e.target.value } })}
+                        className={inputCls}
+                      />
+                    </label>
+                  )) : (
+                    <label className="block">
+                      <span className="block text-[11px] font-semibold text-[#5A6472] mb-1">How many</span>
+                      <input
+                        type="number" min="1" inputMode="numeric" placeholder="1"
+                        value={ex.qty}
+                        onChange={(e) => patchExtra(s.key, { qty: e.target.value })}
+                        className={inputCls}
+                      />
+                    </label>
+                  )}
+                  <label className="block">
+                    <span className="block text-[11px] font-semibold text-[#5A6472] mb-1">Price (KES) — optional</span>
+                    <input
+                      type="number" min="0" inputMode="numeric" placeholder="Add later"
+                      value={ex.price}
+                      onChange={(e) => patchExtra(s.key, { price: e.target.value })}
+                      className={inputCls}
+                    />
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <Field label="Location (Warehouse / Rack / Shelf / Bin)">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -12247,6 +12812,67 @@ function FromOrderNote({ order, shortOf = [], note = "", what = "quotation" }) {
 /* Staff type each line (part + qty + unit price they set manually); the
    system does the arithmetic — line totals, subtotal, discount and grand
    total — and can share the finished quote on WhatsApp or print it. */
+/* The shop's motto on the paper: blue, yellow, red, word by word. */
+const MOTTO_COLORS = ["#1D4ED8", "#F5B000", "#DC2626"];
+const tricolorMotto = (text) =>
+  String(text || "").split(/\s+/).filter(Boolean)
+    .map((w, i) => `<span style="color:${MOTTO_COLORS[i % 3]}">${escapeHtml(w)}</span>`).join(" ");
+
+/* Type or paste parts and prices, one per line. They do not have to exist in the
+   stock system — each line becomes a receipt/quotation line and the totals follow. */
+function SellingListPaste({ onAdd }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const rows = useMemo(() => parseSellingList(text), [text]);
+  const missing = rows.filter((r) => !r.price).length;
+  const total = rows.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.price) || 0), 0);
+  if (!open) {
+    return (
+      <button
+        onClick={() => setOpen(true)}
+        className="w-full border border-[#DEE3E9] bg-white text-[#1B2430] rounded-md py-2.5 font-semibold text-sm mb-4"
+      >
+        Paste a selling list (parts + prices)
+      </button>
+    );
+  }
+  return (
+    <div className="mb-4 border border-[#2563EB] rounded-lg bg-white p-3">
+      <div className="text-sm font-bold mb-1">Selling list</div>
+      <p className="text-[11px] text-[#5A6472] mb-2 leading-snug">
+        One part per line, with its price. They do not need to be in the system. Examples:
+        <br />Premio headlight 3500 · 2 x Side mirror 1500 · Grille - 2,200 · Bumper 8k
+      </p>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={7}
+        placeholder={"Premio headlight 3500\n2 x Side mirror 1500\nGrille - 2,200"}
+        className="w-full border border-[#DEE3E9] rounded-md p-2 text-sm"
+        style={{ fontSize: 16 }}
+      />
+      {rows.length > 0 && (
+        <div className="text-xs text-[#5A6472] mt-2">
+          {rows.length} line(s) · KES {Math.round(total).toLocaleString()}
+          {missing ? <span className="text-[#B25E14] font-semibold"> · {missing} without a price</span> : null}
+        </div>
+      )}
+      <div className="flex gap-2 mt-2">
+        <button
+          disabled={!rows.length}
+          onClick={() => { onAdd(rows); setText(""); setOpen(false); }}
+          className="flex-1 bg-[#2563EB] text-white rounded-md py-2.5 text-sm font-bold disabled:opacity-40"
+        >
+          Add {rows.length || ""} to the list
+        </button>
+        <button onClick={() => { setOpen(false); setText(""); }} className="px-4 rounded-md border border-[#DEE3E9] text-sm text-[#5A6472]">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function QuotationTab({ items, user, initialCode = "", draft = null, onMakeReceipt }) {
   /* A `draft` is a list somebody has already made — today that means an order a
      customer sent off the public parts list. They chose the parts themselves, so
@@ -12545,6 +13171,12 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
         <Plus size={16} /> Add item
       </button>
 
+      <SellingListPaste
+        onAdd={(rows) =>
+          setLines((ls) => [...ls.filter((l) => l.desc.trim() || String(l.price).trim()), ...rows])
+        }
+      />
+
       <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-4 space-y-2">
         <div className="flex items-center justify-between text-sm">
           <span className="text-[#5A6472]">Subtotal</span>
@@ -12615,7 +13247,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   const [discount, setDiscount] = useState(draft?.discount || "");
   const [method, setMethod] = useState("Cash");
   const [format, setFormat] = useState(() => localStorage.getItem("receiptFormat") || "Classic");
-  const [stamp, setStamp] = useState("");
+  const [customStamp, setCustomStamp] = useState("");   // free-wording stamp (e.g. "PAID") — the payment status stamp is `stamp` below
   /* M-PESA code / card slip / bank reference. It is printed on the paper so the
      customer and the shop can both match it to the payment; it is not stored. */
   const [payRef, setPayRef] = useState("");
@@ -12940,13 +13572,6 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
       )
       .join("");
     const today = new Date().toLocaleString("en-KE", { day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
-    // Both shop emails sit on the header so customers can reach either desk.
-    const emails = [b.email, m.email].filter(Boolean).map(escapeHtml).join(" &nbsp;·&nbsp; ");
-    const mainContacts = [
-      m.name ? escapeHtml(m.name) : "",
-      m.phone ? `Tel: ${escapeHtml(m.phone)}` : "",
-      m.email ? `Email: ${escapeHtml(m.email)}` : "",
-    ].filter(Boolean).join(" &nbsp;·&nbsp; ");
     // A VAT sale is always titled "Tax Invoice"; otherwise use the chosen doc type.
     const docTitle = vatOn ? "Tax Invoice" : docType;
     const vatPct = Math.round(vatRate * 100);
@@ -12965,94 +13590,86 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     const money = (n) => `KES ${Math.round(Number(n) || 0).toLocaleString()}`;
     const totalsRows = isDelivery
       ? `<tr class="grand"><td>Total items</td><td class="r">${totalQty}</td></tr>`
-      : `<tr><td>Subtotal</td><td class="r">${money(gross)}</td></tr>
+      : `${disc || vatOn ? `<tr><td>Subtotal</td><td class="r">${money(gross)}</td></tr>` : ""}
         ${disc ? `<tr><td>Discount</td><td class="r">- ${money(disc)}</td></tr>` : ""}
         ${vatOn ? `<tr><td>${vatMode === "exclusive" ? "Amount (excl. VAT)" : "Taxable (excl. VAT)"}</td><td class="r">${money(netAmount)}</td></tr>
         <tr><td>VAT ${vatPct}%</td><td class="r">${money(vat)}</td></tr>` : ""}
         <tr class="grand"><td>Total${vatOn ? " (incl. VAT)" : ""}</td><td class="r">${money(grand)}</td></tr>`;
     const payRows = isDelivery
       ? ""
-      : `<table class="box pay">
-        <tr><th colspan="2">Payment</th></tr>
-        <tr><td>Method</td><td class="r b">${escapeHtml(method || "—")}</td></tr>
+      : `<table class="pay">
+        <tr><td>Paid by</td><td class="r b">${escapeHtml(method || "—")}</td></tr>
         ${payRef.trim() ? `<tr><td>Reference</td><td class="r b">${escapeHtml(payRef.trim())}</td></tr>` : ""}
         <tr><td>Amount paid</td><td class="r b">${money(paidNum)}</td></tr>
         ${change ? `<tr><td>Change given</td><td class="r b">${money(change)}</td></tr>` : ""}
         ${balance ? `<tr class="due"><td>Balance due</td><td class="r b">${money(balance)}</td></tr>` : `<tr class="ok"><td>Balance due</td><td class="r b">${money(0)}</td></tr>`}
       </table>`;
+    /* The receipt is meant to be READ at arm's length on a phone and across a
+       counter: big type, and only what a customer needs. Gone from the old one:
+       the make / parts / tagline lines, the second email, customer type, the
+       "Items" count, amount in words, the "reporting to" line, and the signature
+       boxes on everything but a delivery note. */
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>${docTitle} ${number || ""}</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#1B2430; margin:0; padding:28px; font-size:13px; }
-  .wrap { max-width: 740px; margin:0 auto; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#1B2430; margin:0; padding:34px 38px; font-size:17px; line-height:1.35; }
+  .wrap { max-width: 720px; margin:0 auto; }
   table { width:100%; border-collapse:collapse; }
   tr { break-inside: avoid; }
-  /* Top band: the shop on the left, what the paper is on the right. */
-  table.top { border-bottom:3px solid ${shopAccent()}; margin-bottom:12px; }
-  table.top td { vertical-align:top; padding:0 0 12px; }
-  .brand { font-size:24px; font-weight:800; text-transform:uppercase; letter-spacing:1px; line-height:1.1; }
-  .loc { font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:1px; color:${shopAccent()}; margin-top:3px; }
-  .small { color:#5A6472; font-size:11px; margin-top:3px; line-height:1.35; }
-  .tag { font-size:12px; font-weight:600; margin-top:4px; }
-  td.docbox { width:230px; text-align:right; }
-  .doct { font-size:22px; font-weight:800; color:${shopAccent()}; text-transform:uppercase; letter-spacing:2px; line-height:1.1; }
-  .docno { font-size:15px; font-weight:800; margin-top:4px; }
-  .stamp { display:inline-block; margin-top:8px; border:3px solid ${stampColor}; color:${stampColor}; font-weight:800; font-size:17px; letter-spacing:3px; padding:3px 14px; border-radius:8px; transform:rotate(-4deg); text-transform:uppercase; }
-  /* Two boxes side by side: who it is for, and the details of the paper. */
-  table.info { border-spacing:0; margin-bottom:14px; }
-  table.info > tbody > tr > td { width:50%; vertical-align:top; padding:0; }
-  table.info > tbody > tr > td:first-child { padding-right:6px; }
-  table.info > tbody > tr > td:last-child { padding-left:6px; }
-  table.box { border:1px solid #CBD3DC; border-radius:6px; overflow:hidden; }
-  table.box th { background:#EEF2F6; text-align:left; padding:6px 10px; font-size:10.5px; text-transform:uppercase; letter-spacing:1px; color:#5A6472; border-bottom:1px solid #CBD3DC; }
-  table.box td { padding:5px 10px; border-bottom:1px solid #EEF2F6; }
-  table.box tr:last-child td { border-bottom:none; }
-  table.box td:first-child { color:#5A6472; width:38%; }
-  .b { font-weight:700; }
-  /* The items. Every row is ruled, columns are lined up, and the heading row
-     repeats on each sheet if the list runs over. */
-  table.items { border:1px solid #CBD3DC; }
+  .stripe { height:9px; border-radius:5px; margin-bottom:18px; background:linear-gradient(90deg,#1D4ED8 0 33.4%,#F5B000 33.4% 66.7%,#DC2626 66.7% 100%); -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .tag { font-size:16px; font-weight:800; letter-spacing:.3px; margin-top:6px; }
+  table.top { border-bottom:2px solid #1B2430; margin-bottom:16px; }
+  table.top td { vertical-align:top; padding:0 0 14px; }
+  .brand { font-size:32px; font-weight:800; text-transform:uppercase; letter-spacing:.5px; line-height:1.05; }
+  .loc { font-size:15px; font-weight:700; color:${shopAccent()}; margin-top:5px; }
+  .small { color:#5A6472; font-size:15px; margin-top:3px; }
+  td.docbox { text-align:right; width:240px; }
+  .doct { font-size:28px; font-weight:800; color:${shopAccent()}; text-transform:uppercase; letter-spacing:1.5px; line-height:1.05; }
+  .docno { font-size:20px; font-weight:800; margin-top:6px; }
+  .stamp { display:inline-block; margin-top:10px; border:3px solid ${stampColor}; color:${stampColor}; font-weight:800; font-size:20px; letter-spacing:3px; padding:3px 16px; border-radius:8px; transform:rotate(-4deg); text-transform:uppercase; }
+  table.meta { background:#F3F6F9; border-radius:8px; margin-bottom:18px; }
+  table.meta td { padding:12px 16px; vertical-align:top; width:33.33%; }
+  .k { color:#5A6472; font-size:12.5px; text-transform:uppercase; letter-spacing:1px; font-weight:700; }
+  .v { font-size:18px; font-weight:700; margin-top:2px; }
+  .v2 { color:#5A6472; font-size:15px; }
   table.items thead { display: table-header-group; }
-  table.items th { background:${shopAccent()}; color:#fff; text-align:left; padding:8px 10px; font-size:10.5px; text-transform:uppercase; letter-spacing:1px; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-  table.items td { padding:8px 10px; border-bottom:1px solid #DEE3E9; vertical-align:top; }
-  table.items tbody tr:nth-child(even) td { background:#F7F9FB; }
-  table.items td.n { color:#5A6472; width:34px; }
-  table.items th.c, table.items td.c { text-align:center; width:56px; }
-  table.items th.r, table.items td.r { text-align:right; white-space:nowrap; width:112px; }
-  /* Below the items: payment on the left, the sums on the right. */
-  table.under { margin-top:14px; }
-  table.under > tbody > tr > td { vertical-align:top; padding:0; width:50%; }
-  table.under > tbody > tr > td:first-child { padding-right:8px; }
-  table.under > tbody > tr > td:last-child { padding-left:8px; }
-  table.sums td { padding:6px 10px; border-bottom:1px solid #EEF2F6; }
-  table.sums td.r { text-align:right; white-space:nowrap; }
-  table.sums tr.grand td { border-top:2px solid #1B2430; border-bottom:none; padding-top:10px; font-size:17px; font-weight:800; color:${shopAccent()}; }
-  table.pay td.r { text-align:right; white-space:nowrap; }
-  table.pay tr.ok td { color:#15926A; } table.pay tr.due td { color:#DC3B2E; }
-  .summaryline { margin-top:10px; color:#5A6472; font-size:11.5px; }
-  /* Signatures: the two people who handled the goods and the money. */
-  table.sign { margin-top:26px; }
-  table.sign td { width:50%; padding:0 8px 0 0; vertical-align:bottom; font-size:11px; color:#5A6472; }
-  table.sign td:last-child { padding:0 0 0 8px; }
-  table.sign .line { border-bottom:1px solid #1B2430; height:30px; margin-bottom:4px; }
-  .foot { margin-top:20px; color:#5A6472; font-size:11.5px; border-top:1px solid #DEE3E9; padding-top:10px; text-align:center; }
-  .mainshop { margin-top:6px; color:#5A6472; font-size:10.5px; text-align:center; }
+  table.items th { background:${shopAccent()}; color:#fff; text-align:left; padding:12px 12px; font-size:14px; text-transform:uppercase; letter-spacing:1px; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  table.items td { padding:14px 12px; border-bottom:1px solid #DEE3E9; vertical-align:top; font-size:19px; }
+  table.items td.n { color:#5A6472; width:38px; font-size:16px; }
+  table.items tbody tr:nth-child(even) td { background:#F7F9FB; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  table.items { border:1px solid #DEE3E9; border-radius:8px; overflow:hidden; }
+  table.items th.c, table.items td.c { text-align:center; width:64px; }
+  table.items th.r, table.items td.r { text-align:right; white-space:nowrap; width:130px; }
+  .b { font-weight:800; }
+  table.under { margin-top:18px; }
+  table.under > tbody > tr > td { vertical-align:top; padding:0; }
+  table.under > tbody > tr > td.l { width:46%; padding-right:18px; }
+  table.sums td { padding:7px 0; font-size:18px; }
+  table.sums td.r { text-align:right; white-space:nowrap; font-weight:700; }
+  table.sums tr.grand td { border-top:3px solid #1B2430; padding-top:12px; font-size:30px; font-weight:800; color:${shopAccent()}; }
+  table.pay td { padding:5px 0; font-size:17px; color:#5A6472; }
+  table.pay td.r { text-align:right; color:#1B2430; font-weight:700; white-space:nowrap; }
+  table.pay tr.ok td.r { color:#15926A; } table.pay tr.due td, table.pay tr.due td.r { color:#DC3B2E; font-weight:800; }
+  .note { margin-top:18px; color:#5A6472; font-size:14px; }
+  table.sign { margin-top:34px; }
+  table.sign td { width:50%; padding:0 10px 0 0; vertical-align:bottom; font-size:14px; color:#5A6472; }
+  table.sign .line { border-bottom:1px solid #1B2430; height:38px; margin-bottom:4px; }
+  .foot { margin-top:24px; color:#5A6472; font-size:15px; border-top:1px solid #DEE3E9; padding-top:12px; text-align:center; }
   @media print { body { padding:0; } .wrap { max-width:none; } }
   ${docCss(shopAccent())}
   ${RECEIPT_FORMATS[format] || ""}
-  .stamp { width:max-content; max-width:90%; margin:24px 0 0 auto; padding:8px 18px; border:4px double #B91C1C; color:#B91C1C; font-weight:800; font-size:20px; text-transform:uppercase; transform:rotate(-8deg); }
+  .freestamp { width:max-content; max-width:90%; margin:24px 0 0 auto; padding:8px 18px; border:4px double #B91C1C; color:#B91C1C; font-weight:800; font-size:20px; text-transform:uppercase; transform:rotate(-8deg); }
 </style></head>
 <body><div class="wrap">
+  <div class="stripe"></div>
   <table class="top"><tr>
     <td>
       <div class="brand">${escapeHtml(b.name)}</div>
+      ${b.tagline ? `<div class="tag">${tricolorMotto(b.tagline)}</div>` : ""}
       ${b.location ? `<div class="loc">${escapeHtml(b.location)}</div>` : ""}
-      ${b.tagline ? `<div class="tag">${escapeHtml(b.tagline)}</div>` : ""}
-      ${b.makes ? `<div class="small">${escapeHtml(b.makes)}</div>` : ""}
-      ${b.parts ? `<div class="small">in ${escapeHtml(b.parts)}</div>` : ""}
-      <div class="small"><b>Tel:</b> ${escapeHtml(b.phone || "")}${emails ? ` &nbsp;·&nbsp; ${emails}` : ""}</div>
-      ${vatOn && b.kraPin ? `<div class="small"><b>PIN:</b> ${escapeHtml(b.kraPin)}</div>` : ""}
+      <div class="small">${b.phone ? `Tel ${escapeHtml(b.phone)}` : ""}${b.email ? `${b.phone ? " · " : ""}${escapeHtml(b.email)}` : ""}</div>
+      ${vatOn && b.kraPin ? `<div class="small">PIN ${escapeHtml(b.kraPin)}</div>` : ""}
     </td>
     <td class="docbox">
       <div class="doct">${docTitle}</div>
@@ -13061,47 +13678,30 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     </td>
   </tr></table>
 
-  <table class="info"><tbody><tr>
-    <td>
-      <table class="box">
-        <tr><th colspan="2">${isDelivery ? "Delivered to" : "Received from"}</th></tr>
-        <tr><td>Name</td><td class="b">${escapeHtml(customer) || "Walk-in customer"}</td></tr>
-        ${phone ? `<tr><td>Phone</td><td>${escapeHtml(phone)}</td></tr>` : ""}
-        <tr><td>Customer type</td><td>${escapeHtml(customerType)}</td></tr>
-      </table>
-    </td>
-    <td>
-      <table class="box">
-        <tr><th colspan="2">Document details</th></tr>
-        <tr><td>Date</td><td>${today}</td></tr>
-        <tr><td>Served by</td><td>${escapeHtml(user || "Staff")}</td></tr>
-        <tr><td>Items</td><td>${filledLines.length} line(s) · ${totalQty} unit(s)</td></tr>
-      </table>
-    </td>
-  </tr></tbody></table>
+  <table class="meta"><tr>
+    <td><div class="k">${isDelivery ? "Deliver to" : "Customer"}</div><div class="v">${escapeHtml(customer) || "Walk-in customer"}</div>${phone ? `<div class="v2">${escapeHtml(phone)}</div>` : ""}</td>
+    <td><div class="k">Date</div><div class="v">${today}</div></td>
+    <td><div class="k">Served by</div><div class="v">${escapeHtml(user || "Staff")}</div></td>
+  </tr></table>
 
   <table class="items">
-    <thead><tr><th class="c">#</th><th>Item / Description</th><th class="c">Qty</th>${isDelivery ? "" : `<th class="r">Unit (KES)</th><th class="r">Amount (KES)</th>`}</tr></thead>
+    <thead><tr><th class="c">#</th><th>Item</th><th class="c">Qty</th>${isDelivery ? "" : `<th class="r">Price</th><th class="r">Amount</th>`}</tr></thead>
     <tbody>${itemRows}</tbody>
   </table>
 
   <table class="under"><tbody><tr>
-    <td>${payRows}</td>
-    <td><table class="box sums">${totalsRows}</table></td>
+    <td class="l">${payRows}</td>
+    <td><table class="sums">${totalsRows}</table></td>
   </tr></tbody></table>
 
-  ${isDelivery
-    ? `<div class="summaryline">Received the above goods in good order.</div>`
-    : `<div class="words"><b>Amount in words</b>${escapeHtml(amountInWords(grand))}</div>
-  ${SHOP_INFO.terms ? `<div class="terms"><b>Terms:</b> ${escapeHtml(SHOP_INFO.terms)}</div>` : ""}`}
-  <table class="sign"><tr>
+  ${isDelivery ? `<div class="note">Received the above goods in good order.</div>` : SHOP_INFO.terms ? `<div class="note">${escapeHtml(SHOP_INFO.terms)}</div>` : ""}
+  ${isDelivery ? `<table class="sign"><tr>
     <td><div class="line"></div>Issued by: ${escapeHtml(user || "Staff")}</td>
-    <td><div class="line"></div>${isDelivery ? "Received by (name &amp; sign)" : "Customer signature"}</td>
-  </tr></table>
+    <td><div class="line"></div>Received by (name &amp; sign)</td>
+  </tr></table>` : ""}
 
   <div class="foot">${escapeHtml(SHOP_INFO.footer || "")}</div>
-  <div class="mainshop">A branch reporting to ${mainContacts}</div>
-${stamp.trim() ? `<div class="stamp">${escapeHtml(stamp.trim())}</div>` : ""}
+${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}</div>` : ""}
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
@@ -13598,8 +14198,8 @@ ${stamp.trim() ? `<div class="stamp">${escapeHtml(stamp.trim())}</div>` : ""}
           </select>
         </label>
         <label>Stamp wording (optional)
-          <input className="block w-full border rounded-lg p-2" maxLength={40} value={stamp}
-            placeholder="e.g. PAID" onChange={(e) => setStamp(e.target.value)} />
+          <input className="block w-full border rounded-lg p-2" maxLength={40} value={customStamp}
+            placeholder="e.g. PAID" onChange={(e) => setCustomStamp(e.target.value)} />
         </label>
       </div>
 
@@ -13615,6 +14215,12 @@ ${stamp.trim() ? `<div class="stamp">${escapeHtml(stamp.trim())}</div>` : ""}
       >
         <Plus size={16} /> Add item
       </button>
+
+      <SellingListPaste
+        onAdd={(rows) =>
+          setLines((ls) => [...ls.filter((l) => l.desc.trim() || String(l.price).trim()), ...rows])
+        }
+      />
 
       <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-4 space-y-2">
         <div className="flex items-center justify-between text-sm">

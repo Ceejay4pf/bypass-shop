@@ -1,10 +1,8 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App.jsx";
 import Shopfront from "./shopfront.jsx";
 import FrontDoor from "./FrontDoor.jsx";
 import ShopPicker from "./ShopPicker.jsx";
-import OwnerConsole from "./OwnerConsole.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
 import { DialogHost } from "./lib/dialogs.jsx";
 import { warmPdfTools } from "./DocViewer.jsx";
@@ -16,6 +14,27 @@ import { setShop } from "./lib/shopScope.js";
 import { applyShopSkin } from "./lib/shopSkin.js";
 import { fetchShops } from "./lib/api.js";
 import "./index.css";
+
+/* THE STAFF APP AND THE OWNER CONSOLE LOAD ONLY WHEN SOMEBODY OPENS THEM.
+
+   They are by far the heaviest part of the build (every tab, the books, the print
+   papers). A customer on a phone opening the parts list, or anyone on the shop
+   picker, never needs them, so they are fetched on demand instead of with the first
+   page. The staff app also warms the PDF libraries once it is up (see below) -
+   customers never print, so they are never made to download them. */
+const warmPdf = () => {
+  const warm = () => { warmPdfTools().catch(() => {}); };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 8000 });
+  else setTimeout(warm, 4000);
+};
+const App = lazy(() => import("./App.jsx").then((m) => { warmPdf(); return m; }));
+const OwnerConsole = lazy(() => import("./OwnerConsole.jsx"));
+
+const ScreenLoading = () => (
+  <div className="min-h-screen bg-[#070B12] flex items-center justify-center p-4">
+    <p className="text-[#5A6472] text-sm">Loading…</p>
+  </div>
+);
 
 /* WHICH SHOP, THEN WHICH DOOR.
 
@@ -191,7 +210,11 @@ function Root() {
      reachable when every shop is having a bad day — which is exactly when the person
      who can fix it needs to look at all four of them at once. */
   if (route.view === "owner") {
-    return <OwnerConsole onLeave={toPicker} />;
+    return (
+      <Suspense fallback={<ScreenLoading />}>
+        <OwnerConsole onLeave={toPicker} />
+      </Suspense>
+    );
   }
   if (route.view === "picker") {
     return (
@@ -204,7 +227,11 @@ function Root() {
   if (route.view === "customer") {
     return <Shopfront onLeave={toDoor} onChooseShop={chooseShop} shop={route.shop} />;
   }
-  return <App onLeave={toDoor} onChooseShop={chooseShop} shop={route.shop} />;
+  return (
+    <Suspense fallback={<ScreenLoading />}>
+      <App onLeave={toDoor} onChooseShop={chooseShop} shop={route.shop} />
+    </Suspense>
+  );
 }
 
 /* An address naming a shop that does not exist.
@@ -325,8 +352,3 @@ ReactDOM.createRoot(document.getElementById("root")).render(
   </React.StrictMode>
 );
 
-/* Fetch the PDF libraries while the phone is idle, so the first receipt or report
-   opened does not wait on them. Failure is fine: the viewer retries on demand. */
-const warm = () => { warmPdfTools().catch(() => {}); };
-if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 8000 });
-else setTimeout(warm, 4000);

@@ -1,0 +1,451 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #F3F5F8;
+  color: #1B2430;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* thin dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #DEE3E9 #F3F5F8;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #DEE3E9;
+  border-radius: 8px;
+}
+
+@keyframes bp-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.bp-fade-up { animation: bp-fade-up 0.25s ease both; }
+
+@keyframes bp-pop {
+  0% { opacity: 0; transform: translateY(10px) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+.bp-pop { animation: bp-pop 0.2s ease both; }
+
+/* ---- THE DOORS (src/EntryDoors.jsx) ----
+   The two shutters rolling apart after a login. Slow to start and fast to
+   finish, which is how a heavy door actually moves, and they end off-screen
+   with `forwards` so nothing slides back over the shop.
+
+   A phone set to reduce motion gets them out of the way almost at once instead
+   of nothing at all: the screen behind has to be uncovered either way, and the
+   Next button is on a timer that does not know about this rule. */
+@keyframes bp-door-l {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-101%); }
+}
+@keyframes bp-door-r {
+  from { transform: translateX(0); }
+  to   { transform: translateX(101%); }
+}
+.bp-door-l { animation: bp-door-l 1.5s cubic-bezier(0.62, 0.02, 0.3, 1) forwards; }
+.bp-door-r { animation: bp-door-r 1.5s cubic-bezier(0.62, 0.02, 0.3, 1) forwards; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bp-door-l, .bp-door-r { animation-duration: 0.2s; animation-timing-function: ease-out; }
+}
+
+/* A band of light travelling across the login picture — the only movement on
+   that screen, and it is what makes a photograph look lit rather than pasted on. */
+/* The band is a quarter of the picture wide and sits at its left edge, so -100%
+   is just off the left and 400% is just off the right. */
+@keyframes bp-sheen {
+  0%   { transform: translateX(-100%) skewX(-16deg); opacity: 0; }
+  25%  { opacity: 0.7; }
+  75%  { opacity: 0.7; }
+  100% { transform: translateX(400%) skewX(-16deg); opacity: 0; }
+}
+.bp-sheen { animation: bp-sheen 4.5s ease-in-out 0.6s infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .bp-sheen { animation: none; opacity: 0; }
+}
+
+/* One slide of the parts show. The slides are stacked in one box and only their
+   opacity is touched, so the box never changes size and nothing below it moves
+   as the pictures turn. A slow fade rather than a slide sideways: the point is
+   the part, not the transition. */
+.bp-slide { transition: opacity 900ms ease-in-out; }
+/* Somebody who has asked for less movement still gets every picture — they are
+   the content — but they arrive without the fade. */
+@media (prefers-reduced-motion: reduce) {
+  .bp-slide { transition: none; }
+}
+
+/* =========================================================
+   DARK MODE
+   ---------------------------------------------------------
+   Every screen in this app writes its colours straight into the
+   class name - bg-[#FFFFFF], text-[#5A6472], border-[#DEE3E9] and
+   so on. So rather than rewrite hundreds of screens, dark mode
+   simply re-points those same classes at darker colours whenever
+   <html> carries the "dark" class (see src/lib/theme.js).
+
+   Only the shell colours change: paper, ink, borders, and the blue /
+   green / red / purple accents. Colours that CARRY MEANING are left
+   exactly as they are - the category colours on each part, the role
+   colours for Admin/Manager/Storekeeper/Cashier, the movement colours
+   in a part's history, and the condition badge. Those are stored with
+   the data and must look the same in both modes so nobody misreads
+   a shelf or a role.
+========================================================= */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body {
+  background: #0F141B;
+  color: #E8EDF4;
+}
+
+html.dark * {
+  scrollbar-color: #2F3946 #0F141B;
+}
+html.dark *::-webkit-scrollbar-thumb {
+  background: #2F3946;
+}
+
+/* ---- paper: page, cards, panels ---- */
+html.dark .bg-\[\#F3F5F8\] { background-color: #0F141B; }
+html.dark .bg-\[\#FFFFFF\],
+html.dark .bg-white          { background-color: #161C25; }
+html.dark .bg-\[\#EEF2F6\]   { background-color: #1E2631; }
+html.dark .stroke-\[\#EEF2F6\] { stroke: #1E2631; }
+html.dark .bg-\[\#F8FAFC\]   { background-color: #1A212B; }
+/* the near-black summary cards (credit balances) go deeper still,
+   so they still read as a header against a dark page */
+html.dark .bg-\[\#1B2430\]   { background-color: #080C12; }
+
+/* ---- ink ---- */
+html.dark .text-\[\#1B2430\] { color: #E8EDF4; }
+html.dark .fill-\[\#1B2430\] { fill: #E8EDF4; }
+html.dark .text-\[\#5A6472\] { color: #98A3B2; }
+html.dark .placeholder-\[\#5A6472\]::placeholder { color: #7A8595; }
+html.dark .text-\[\#B4BCC7\] { color: #5C6675; }
+/* #F3F5F8 as TEXT is the pale label on a coloured button - stays pale */
+html.dark .text-\[\#F3F5F8\] { color: #F4F7FB; }
+
+/* ---- lines ---- */
+html.dark .border-\[\#DEE3E9\] { border-color: #2A333F; }
+html.dark .border-\[\#EEF2F6\] { border-color: #1E2631; }
+html.dark .border-\[\#F3F5F8\] { border-color: #0F141B; }
+
+/* ---- THE ACCENT ----
+   Was a block of dark-mode overrides for one blue. It is now four custom properties,
+   for one reason: a second shop wears a different colour and would otherwise need
+   its own copy of every rule below, in light and in dark, forever.
+
+   So the RULES are written once and read a variable; only the VALUES are per shop
+   and per mode. Adding a third shop is four lines of values and no new rules — and
+   nothing can go orange in light mode and stay blue in dark, because there is only
+   one rule doing the colouring.
+
+   `--ac` is the accent as a fill, `--ac-ink` the same colour as text (lifted in dark,
+   where a mid-tone is unreadable), `--ac-line` as a border, `--ac-tint` the pale wash
+   behind a highlighted card. The names are short because they appear a lot.
+
+   Which shop is wearing which is decided in src/lib/shopSkin.js, from the slug in
+   the address bar. */
+html {
+  --ac:         #2563EB;
+  --ac-ink:     #2563EB;
+  --ac-line:    #2563EB;
+  --ac-tint:    #EAF1FF;
+  --ac-soft:    #2563EB22;   /* the translucent chip behind an icon */
+  --ac-wash:    #2563EB18;   /* a row tinted to say "this one" */
+  --ac-to:      #06B6D4;     /* far end of the big gradient buttons */
+  --ac-to2:     #15926A;     /* far end of the wordmark's fade */
+  --hero-soft:  #BFDBFE;     /* eyebrow line and small icons ON the login photograph */
+  --hero-faint: #E6F6FF;     /* the caption under the shop's name */
+  --hero-ring:  #67E8F999;   /* the ring round the emblem */
+}
+html.dark {
+  --ac-ink:     #7FA9FF;
+  --ac-line:    #3E6BC7;
+  --ac-tint:    #17223A;
+  --ac-soft:    #2563EB38;
+  --ac-wash:    #2563EB26;
+  --ac-to2:     #4CCB9A;
+}
+
+/* ---- THE OTHER SIX ----
+   Sure Fit does not get one fixed second colour, it gets a choice of seven, the way
+   it already chooses light or dark. Which shops may choose, and the three values a
+   stylesheet cannot reach, are in src/lib/shopSkin.js.
+
+   NOT WRITTEN BY EYE, and worth saying why. Every --ac-ink below is the accent moved
+   toward black until small text on white reaches 4.6:1, and every dark one is moved
+   toward white until it reaches 7.3:1 on the dark card — which is where the blue,
+   green, red and purple that WERE tuned by eye already sit. Choosing these by eye
+   across six colours and two modes is eighty-four judgements, and the one gone wrong
+   is a price somebody misreads.
+
+   No green and no red among the seven, and Plum is far darker and more magenta than
+   the transfer purple: an accent that can be mistaken for "in stock" or "warning" is
+   an accent that costs money. */
+html[data-shop-skin="orange"] {
+  --ac:         #EA580C;
+  --ac-ink:     #C94C0A;
+  --ac-line:    #EA580C;
+  --ac-tint:    #FEF3EE;
+  --ac-soft:    #EA580C22;
+  --ac-wash:    #EA580C18;
+  --ac-to:      #F59E0B;
+  --ac-to2:     #F59E0B;
+  --hero-soft:  #FADACA;
+  --hero-faint: #FEF5F0;
+  --hero-ring:  #F59E0B99;
+}
+html.dark[data-shop-skin="orange"] {
+  --ac-ink:     #F19261;
+  --ac-line:    #9D4011;
+  --ac-tint:    #2E1E19;
+  --ac-soft:    #EA580C3D;
+  --ac-wash:    #EA580C2B;
+  --ac-to2:     #F59E0B;
+}
+html[data-shop-skin="teal"] {
+  --ac:         #0D9488;
+  --ac-ink:     #0B8278;
+  --ac-line:    #0D9488;
+  --ac-tint:    #EEF8F7;
+  --ac-soft:    #0D948822;
+  --ac-wash:    #0D948818;
+  --ac-to:      #22D3EE;
+  --ac-to2:     #22D3EE;
+  --hero-soft:  #CAE7E5;
+  --hero-faint: #F0F9F8;
+  --hero-ring:  #22D3EE99;
+}
+html.dark[data-shop-skin="teal"] {
+  --ac-ink:     #5FB8B0;
+  --ac-line:    #0E6762;
+  --ac-tint:    #0F262A;
+  --ac-soft:    #0D94883D;
+  --ac-wash:    #0D94882B;
+  --ac-to2:     #22D3EE;
+}
+html[data-shop-skin="indigo"] {
+  --ac:         #4F46E5;
+  --ac-ink:     #4F46E5;
+  --ac-line:    #4F46E5;
+  --ac-tint:    #F3F2FD;
+  --ac-soft:    #4F46E522;
+  --ac-wash:    #4F46E518;
+  --ac-to:      #818CF8;
+  --ac-to2:     #818CF8;
+  --hero-soft:  #D8D6F9;
+  --hero-faint: #F4F4FD;
+  --hero-ring:  #818CF899;
+}
+html.dark[data-shop-skin="indigo"] {
+  --ac-ink:     #A5A1F2;
+  --ac-line:    #39349E;
+  --ac-tint:    #181B37;
+  --ac-soft:    #4F46E53D;
+  --ac-wash:    #4F46E52B;
+  --ac-to2:     #9AA3F9;
+}
+html[data-shop-skin="magenta"] {
+  --ac:         #DB2777;
+  --ac-ink:     #D92776;
+  --ac-line:    #DB2777;
+  --ac-tint:    #FCF0F5;
+  --ac-soft:    #DB277722;
+  --ac-wash:    #DB277718;
+  --ac-to:      #F472B6;
+  --ac-to2:     #F472B6;
+  --hero-soft:  #F7CFE1;
+  --hero-faint: #FDF2F7;
+  --hero-ring:  #F472B699;
+}
+html.dark[data-shop-skin="magenta"] {
+  --ac-ink:     #EC8DB7;
+  --ac-line:    #942057;
+  --ac-tint:    #2C1728;
+  --ac-soft:    #DB27773D;
+  --ac-wash:    #DB27772B;
+  --ac-to2:     #F584BF;
+}
+html[data-shop-skin="plum"] {
+  --ac:         #86198F;
+  --ac-ink:     #86198F;
+  --ac-line:    #86198F;
+  --ac-tint:    #F7EFF7;
+  --ac-soft:    #86198F22;
+  --ac-wash:    #86198F18;
+  --ac-to:      #C026D3;
+  --ac-to2:     #C026D3;
+  --hero-soft:  #E4CCE6;
+  --hero-faint: #F8F1F8;
+  --hero-ring:  #C026D399;
+}
+html.dark[data-shop-skin="plum"] {
+  --ac-ink:     #CA9ACE;
+  --ac-line:    #5C1766;
+  --ac-tint:    #20152B;
+  --ac-soft:    #86198F3D;
+  --ac-wash:    #86198F2B;
+  --ac-to2:     #DE8CE8;
+}
+html[data-shop-skin="graphite"] {
+  --ac:         #475569;
+  --ac-ink:     #475569;
+  --ac-line:    #475569;
+  --ac-tint:    #F2F3F4;
+  --ac-soft:    #47556922;
+  --ac-wash:    #47556918;
+  --ac-to:      #64748B;
+  --ac-to2:     #64748B;
+  --hero-soft:  #D7DADE;
+  --hero-faint: #F4F5F6;
+  --hero-ring:  #64748B99;
+}
+html.dark[data-shop-skin="graphite"] {
+  --ac-ink:     #A3AAB4;
+  --ac-line:    #333E4E;
+  --ac-tint:    #171D26;
+  --ac-soft:    #4755693D;
+  --ac-wash:    #4755692B;
+  --ac-to2:     #A0AAB8;
+}
+
+/* The one rule set, reading the values above.
+
+   Every selector is prefixed `html`, and that is not decoration. Tailwind emits
+   its hover: and focus: variants in a layer AFTER this file, so an override with
+   the same specificity loses to them on source order — which showed up as buttons
+   that were orange until the mouse touched them and then went blue. `html .x` beats
+   `.x` on specificity and therefore wins from anywhere in the file. */
+html .bg-\[\#2563EB\]                 { background-color: var(--ac); }
+html .text-\[\#2563EB\]               { color: var(--ac-ink); }
+html .fill-\[\#2563EB\]               { fill: var(--ac-ink); }
+html .border-\[\#2563EB\]             { border-color: var(--ac-line); }
+html .ring-\[\#2563EB\]               { --tw-ring-color: var(--ac-line); }
+html .accent-\[\#2563EB\]             { accent-color: var(--ac); }
+html .bg-\[\#EAF1FF\]                 { background-color: var(--ac-tint); }
+html .bg-\[\#2563EB22\]               { background-color: var(--ac-soft); }
+html .bg-\[\#2563EB18\],
+html .bg-\[\#2563EB11\],
+html .bg-\[\#2563EB0F\],
+html .bg-\[\#2563EB0D\],
+html .bg-\[\#2563EB0A\]               { background-color: var(--ac-wash); }
+html .border-\[\#2563EB55\],
+html .border-\[\#2563EB33\]           { border-color: var(--ac-line); }
+/* Only the near end of the gradient. Deliberately NOT the `--tw-gradient-to` and
+   `--tw-gradient-stops` that Tailwind's own from-* rule also sets: this block sits
+   after the utilities, so re-declaring them here would land later than `to-[#06B6D4]`
+   and reset the far end of every gradient button to transparent. */
+html .from-\[\#2563EB\]               { --tw-gradient-from: var(--ac) var(--tw-gradient-from-position); }
+html .hover\:bg-\[\#2563EB\]:hover     { background-color: var(--ac); }
+html .hover\:text-\[\#2563EB\]:hover   { color: var(--ac-ink); }
+html .hover\:border-\[\#2563EB\]:hover { border-color: var(--ac-line); }
+html .hover\:bg-\[\#2563EB11\]:hover   { background-color: var(--ac-wash); }
+html .focus\:border-\[\#2563EB\]:focus { border-color: var(--ac-line); }
+
+/* The far end of the big gradient buttons — the sign-in button, the two front doors,
+   the shop tiles — and the far end of the wordmark's fade. Both move with the near
+   end: orange running to cyan is not a gradient, it is a collision, and a magenta
+   wordmark fading to green reads as two logos printed on top of each other.
+
+   Two properties rather than one, because those two gradients are not the same idea.
+   On the blue the button runs to cyan and the wordmark to green, which is the look
+   the shop has always had; every other skin sends both to its own second colour. */
+html .to-\[\#06B6D4\] { --tw-gradient-to: var(--ac-to)  var(--tw-gradient-to-position); }
+html .to-\[\#15926A\] { --tw-gradient-to: var(--ac-to2) var(--tw-gradient-to-position); }
+
+/* ---- green (money in, in stock) ---- */
+html.dark .text-\[\#15926A\]   { color: #4CCB9A; }
+html.dark .border-\[\#15926A\] { border-color: #2A6B54; }
+html.dark .bg-\[\#E6F6EF\]     { background-color: #10291F; }
+html.dark .bg-\[\#15926A22\]   { background-color: #15926A3D; }
+html.dark .bg-\[\#15926A11\]   { background-color: #15926A26; }
+
+/* ---- red (warnings, removals) ---- */
+html.dark .text-\[\#DC3B2E\]   { color: #F0857A; }
+html.dark .border-\[\#DC3B2E\] { border-color: #7E3A32; }
+html.dark .bg-\[\#FBEAE8\]     { background-color: #331A17; }
+html.dark .bg-\[\#DC3B2E22\]   { background-color: #DC3B2E3D; }
+
+/* ---- purple (transfers) ---- */
+html.dark .text-\[\#7C5CD6\]   { color: #B49CF5; }
+html.dark .border-\[\#7C5CD6\] { border-color: #5C4796; }
+html.dark .bg-\[\#7C5CD622\]   { background-color: #7C5CD63D; }
+html.dark .bg-\[\#7C5CD611\]   { background-color: #7C5CD626; }
+
+/* ---- amber & sky (badges, notes) ---- */
+html.dark .text-\[\#B45309\]   { color: #E5AC55; }
+html.dark .ring-\[\#B45309\]   { --tw-ring-color: #E5AC55; }
+html.dark .bg-\[\#B4530922\]   { background-color: #E5AC5533; }
+html.dark .bg-\[\#FFF7E6\]     { background-color: #2C2415; }
+html.dark .text-\[\#8A6400\]   { color: #E8C05A; }
+html.dark .text-\[\#2E86DE\]   { color: #6FB4F2; }
+html.dark .bg-\[\#2E86DE22\]   { background-color: #2E86DE3D; }
+
+/* ---- neutral tint (the "Staff" pill, unrecorded rows) ---- */
+html.dark .bg-\[\#6B748022\]   { background-color: #98A3B22E; }
+
+/* ---- hover & focus states ---- */
+html.dark .hover\:bg-\[\#EEF2F6\]:hover     { background-color: #222B38; }
+html.dark .hover\:bg-\[\#15926A11\]:hover   { background-color: #15926A2E; }
+html.dark .hover\:text-\[\#1B2430\]:hover   { color: #E8EDF4; }
+html.dark .hover\:text-\[\#DC3B2E\]:hover   { color: #F0857A; }
+html.dark .hover\:text-\[\#7C5CD6\]:hover   { color: #B49CF5; }
+html.dark .hover\:border-\[\#DC3B2E\]:hover { border-color: #96453B; }
+html.dark .hover\:border-\[\#7C5CD6\]:hover { border-color: #6B52A8; }
+html.dark .hover\:border-\[\#C2CAD3\]:hover { border-color: #3B4653; }
+
+/* The pale wash down the top of the login screen and of "waiting for approval"
+   (src/PendingGate.jsx). `from-` is a gradient stop rather than a colour, so the
+   accent rules above do not reach it — and that screen is the first thing a new
+   member of staff ever sees, so the wrong colour there is the whole problem in one
+   screen.
+
+   In dark mode the whole stop list is set, which also cancels the pale middle stop
+   so the fade stays smooth. */
+html .from-\[\#EAF1FF\] { --tw-gradient-from: var(--ac-tint) var(--tw-gradient-from-position); }
+html.dark .from-\[\#EAF1FF\] {
+  --tw-gradient-from: var(--ac-tint) var(--tw-gradient-from-position);
+  --tw-gradient-to: #0F141B var(--tw-gradient-to-position);
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to);
+}
+
+/* The pale colours ON the login photograph — the eyebrow line, the caption, the ring
+   round the emblem, the little icons. They are tints of the wash behind them, so when
+   the wash changes these have to follow or the masthead reads as two brands stacked.
+   The same lightness in every skin, so nothing gets harder to read in any of them. */
+html .text-\[\#BFDBFE\]              { color: var(--hero-soft); }
+html .text-\[\#A5F3FC\]              { color: var(--hero-soft); }
+html .text-\[\#E6F6FF\]              { color: var(--hero-faint); }
+html .ring-\[\#67E8F9\]\/60          { --tw-ring-color: var(--hero-ring); }
+html .hover\:text-\[\#67E8F9\]:hover { color: var(--hero-soft); }
+
+/* Native form controls follow color-scheme, but the calendar icon on a
+   dark input needs a nudge to stay visible. */
+html.dark input[type="date"]::-webkit-calendar-picker-indicator,
+html.dark input[type="time"]::-webkit-calendar-picker-indicator {
+  filter: invert(1) opacity(0.7);
+}

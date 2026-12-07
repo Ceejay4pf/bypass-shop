@@ -6,7 +6,7 @@ import {
   Menu, Check, AlertTriangle, Clock, Zap, History, Loader2, Wifi, ArrowLeft,
   FileText, HelpCircle, Pencil, Printer, UserCheck, ShieldCheck, MessageCircle,
   Receipt, Wallet, ArrowRightLeft, ListPlus, Sun, Moon, Scale, ClipboardList,
-  Columns2, X, DollarSign, Store, MessageSquarePlus,
+  Columns2, X, DollarSign, Store, MessageSquarePlus, FolderOpen,
 } from "lucide-react";
 import { useTheme } from "./lib/theme.js";
 import { SHOP_INFO } from "./lib/shopInfo.js";
@@ -41,6 +41,7 @@ import {
   ReceiptTab, CreditAccountsTab, TransfersTab, CustomerOrdersTab, RequestsTab,
 } from "./tabs.jsx";
 import { QuickTab, LedgerTab } from "./quick.jsx";
+import { PapersTab } from "./DocViewer.jsx";
 import { FinanceTab } from "./finance.jsx";
 import ShopMark from "./ShopMark.jsx";
 
@@ -71,6 +72,8 @@ const NAV = [
   { id: "requests", label: "Customer Requests", icon: MessageSquarePlus },
   { id: "quote", label: "Quotation", icon: FileText },
   { id: "receipt", label: "Receipt", icon: Receipt },
+  /* Every receipt, quotation and report opened on this phone, to open and send again. */
+  { id: "papers", label: "Saved Papers", icon: FolderOpen },
   { id: "credit", label: "Credit Accounts", icon: Wallet },
   { id: "transfers", label: "Branch Transfers", icon: ArrowRightLeft },
   { id: "feed", label: "Staff Feed", icon: MessageCircle },
@@ -974,6 +977,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
           categories={CATEGORIES}
           onDelete={can("delete") ? handleDelete : undefined}
           onPick={handlePick}
+          user={user}
           canEdit={can("edit")}
           initialQuery={handoffFor("search")?.q || ""}
           screen={screenName("search")}
@@ -1005,6 +1009,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
           sales={salesRegister}
           salesReady={registerReady}
           onAdd={handleAddItem}
+          onAddStock={handleAddStock}
           user={user}
           admin={admin}
           canEdit={can("edit")}
@@ -1118,6 +1123,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
       {id === "credit" && <CreditAccountsTab user={user} admin={admin} />}
       {id === "transfers" && <TransfersTab items={items} user={user} admin={admin} />}
       {id === "requests" && <RequestsTab items={items} user={user} admin={admin} />}
+      {id === "papers" && <PapersTab />}
       {id === "feed" && (
         <StaffFeedTab
           userId={session.user.id}

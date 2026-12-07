@@ -240,6 +240,8 @@ auth) + Vercel (hosting). Works from anywhere, even with your laptop off.
   would change; no React, no database, and it never acts on its own
 - `src/ui.jsx` — shared pieces (item cards, fields, charts)
 - `src/LoginGate.jsx` — the login screen (role + personal)
+- `src/lib/gridStock.js` — the multi-column grid stock list and its page-fit planner
+- `src/lib/sellingList.js` — reads pasted "part price" lines into receipt / quotation lines
 - `src/lib/supabase.js` — the cloud connection
 - `src/lib/api.js` — all reads and writes
 - `src/lib/auth.js` — sign in, sign up, sessions, role passwords
