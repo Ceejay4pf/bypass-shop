@@ -717,8 +717,6 @@ const DESTINATIONS = [
   { test: /\b(ledger|history|movements?)\b/, tab: "ledger", label: "Ledger" },
   { test: /\b(print(?:ing)? (?:the )?(?:list|stock)|stock list|catalogue|catalog)\b/, tab: "print", label: "Print Stock List" },
   { test: /\b(credit accounts?|debtors?|who owes)\b/, tab: "credit", label: "Credit Accounts" },
-  { test: /\b(customer requests?|most asked|asked for|people ask|customers ask)\b/, tab: "requests", label: "Customer Requests",
-    say: "Record what people ask for there; the board shows the most-asked things and the ones you did not have." },
   { test: /\b(transfers?|another (?:shop|branch)|branch)\b/, tab: "transfers", label: "Branch Transfers" },
   /* "returned" lands here rather than on Ledger because undoing a sale is done on
      the All sales list — one tap, nothing to fill in. Ordered after Reports and

@@ -62,9 +62,6 @@ export const SCOPED_TABLES = [
   "finance_opening",
   "part_categories",
   "transfers",
-  /* What customers ask for at the counter — supabase/customer_requests.sql. One
-     shop's demand is its own business, and it carries a customer's phone number. */
-  "customer_requests",
   "staff_contacts",
   "branches",
   /* The M-Pesa prompts sent at a counter. Scoped because the row carries a

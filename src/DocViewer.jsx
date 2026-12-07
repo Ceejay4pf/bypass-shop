@@ -24,11 +24,6 @@ import { ArrowLeft, Download, Printer, Loader2, Share2, MessageCircle, Check, Al
 
 const A4_W = 794;  // an A4 page at 96 dpi, in CSS pixels
 const A4_H = 1123;
-/* The strip at the foot of every PDF sheet that holds "Page 2 of 3". Pages are
-   cut short of the paper's edge by this much so the numbers never sit on top of
-   a row of the document. */
-const FOOT = 34;
-const PAGE_H = A4_H - FOOT;
 
 /* The papers were written to print themselves. Inside the viewer that would pop
    the print box over the screen the moment it opened, so it is taken out. */
@@ -63,59 +58,11 @@ function renderOffscreen(html) {
   });
 }
 
-/* The two PDF libraries are the biggest download in the app. They are fetched
-   once, ahead of time (see warmPdfTools, called when the app is idle), so the
-   first paper a person opens does not wait for them on a phone's connection. */
-let toolsPromise = null;
-export function warmPdfTools() {
-  if (!toolsPromise) {
-    toolsPromise = Promise.all([import("html2canvas"), import("jspdf")]).catch((e) => {
-      toolsPromise = null;
-      throw e;
-    });
-  }
-  return toolsPromise;
-}
-
-/* Where each PDF page ends. A fixed A4 slice cut straight through rows of
-   text; this walks back from the page edge to the nearest row/paragraph bottom
-   so a line is never sliced in half. Headings and header rows are not offered
-   as places to cut, so a heading is never left alone at the foot of a page. */
-function pageBreaks(doc, height) {
-  const top = doc.defaultView?.scrollY || 0;
-  const cands = [];
-  doc.querySelectorAll("tr, .r, li, p, h1, h2, h3, .box, .totals, .foot").forEach((el) => {
-    if (el.closest("thead")) return;
-    const bottom = Math.round(el.getBoundingClientRect().bottom + top);
-    if (bottom > 0 && bottom < height) cands.push(bottom);
-  });
-  cands.sort((x, y) => x - y);
-  const breaks = [0];
-  let start = 0;
-  /* The last sheet may run 26px long: the paper's own bottom padding is blank,
-     so it can share that strip with the page number, and a document that is only
-     a hair over one sheet is not pushed onto a second one for nothing. */
-  while (height - start > PAGE_H + 26) {
-    const limit = start + PAGE_H;
-    const least = start + PAGE_H * 0.55;
-    let cut = limit;
-    for (let i = cands.length - 1; i >= 0; i--) {
-      if (cands[i] <= limit) { if (cands[i] >= least) cut = cands[i]; break; }
-    }
-    breaks.push(cut);
-    start = cut;
-  }
-  breaks.push(height);
-  return breaks;
-}
-
-/* jsPDF's built-in fonts are Latin-only; a dash or a curly quote in a title
-   would print as a box. */
-const pdfSafe = (t) =>
-  String(t || "").replace(/[\u2012-\u2015]/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/[^\x20-\x7E]/g, "");
-
-async function buildPdf(html, filename, title = "") {
-  const [{ default: html2canvas }, { jsPDF }] = await warmPdfTools();
+async function buildPdf(html, filename) {
+  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+    import("html2canvas"),
+    import("jspdf"),
+  ]);
   const frame = await renderOffscreen(html);
   try {
     const doc = frame.contentDocument;
@@ -125,69 +72,36 @@ async function buildPdf(html, filename, title = "") {
       [...doc.images].map((im) => (im.complete ? null : new Promise((r) => { im.onload = im.onerror = r; })))
     );
     const height = Math.max(doc.documentElement.scrollHeight, A4_H);
-    const breaks = pageBreaks(doc, height);
-
-    /* The stock-list stamps sit in a fixed layer, which a printer repeats on
-       every sheet but a screenshot draws once. Give every PDF page its own
-       copy so the PDF matches the paper. */
-    const wm = doc.querySelector(".wm");
-    if (wm) {
-      const proto = wm.cloneNode(true);
-      wm.remove();
-      for (let p = 0; p < breaks.length - 1; p++) {
-        const layer = proto.cloneNode(true);
-        layer.style.cssText = `position:absolute;left:0;width:${A4_W}px;top:${breaks[p]}px;height:${breaks[p + 1] - breaks[p]}px;z-index:0;pointer-events:none;`;
-        doc.body.appendChild(layer);
-      }
-    }
-
-    /* Fewer pixels = a much quicker PDF, mostly on an iPhone. 1.5x is still
-       sharp for text on A4; long papers drop towards 1x instead of stalling. */
-    const scale = Math.max(1, Math.min(1.5, Math.sqrt(7e6 / (A4_W * height))));
+    /* Phones refuse a canvas past roughly 16 million pixels, and a long report
+       is a tall canvas. Sharper when short, softer when long, never blank. */
+    const scale = Math.max(1, Math.min(2, Math.sqrt(12e6 / (A4_W * height))));
     const canvas = await html2canvas(doc.documentElement, {
       scale,
       backgroundColor: "#ffffff",
       useCORS: true,
-      logging: false,
-      imageTimeout: 4000,
       width: A4_W,
       height,
       windowWidth: A4_W,
       windowHeight: height,
     });
 
-    const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait", compress: true });
-    const stamp = new Date().toLocaleString("en-KE", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-    pdf.setProperties({ title: pdfSafe(title) || filename, creator: "Bypass Shop" });
+    const pdf = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
     const pageW = pdf.internal.pageSize.getWidth();
     const pageH = pdf.internal.pageSize.getHeight();
-    for (let p = 0; p < breaks.length - 1; p++) {
-      const sy = Math.round(breaks[p] * scale);
-      const sh = Math.max(1, Math.min(canvas.height - sy, Math.round((breaks[p + 1] - breaks[p]) * scale)));
+    const sliceH = Math.floor(A4_H * scale);
+    const pages = Math.max(1, Math.ceil(canvas.height / sliceH));
+    for (let p = 0; p < pages; p++) {
+      const h = Math.min(sliceH, canvas.height - p * sliceH);
       const part = document.createElement("canvas");
       part.width = canvas.width;
-      part.height = sh;
+      part.height = h;
       const ctx = part.getContext("2d");
       ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, part.width, sh);
-      ctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh);
+      ctx.fillRect(0, 0, part.width, h);
+      ctx.drawImage(canvas, 0, p * sliceH, canvas.width, h, 0, 0, canvas.width, h);
       if (p > 0) pdf.addPage();
-      pdf.addImage(part.toDataURL("image/jpeg", 0.85), "JPEG", 0, 0, pageW, ((breaks[p + 1] - breaks[p]) / A4_H) * pageH, undefined, "FAST");
-      part.width = part.height = 0; // hand the memory back to the phone straight away
-
-      /* Foot of the sheet: what it is, when it was printed, and where it sits in
-         the document — so a loose page 3 can be put back with its pages 1 and 2. */
-      const pages = breaks.length - 1;
-      pdf.setDrawColor(222, 227, 233);
-      pdf.setLineWidth(0.2);
-      pdf.line(10, pageH - 9, pageW - 10, pageH - 9);
-      pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(7.5);
-      pdf.setTextColor(110, 120, 132);
-      pdf.text(pdfSafe(`${title}  |  Printed ${stamp}`).slice(0, 110), 10, pageH - 5);
-      pdf.text(`Page ${p + 1} of ${pages}`, pageW - 10, pageH - 5, { align: "right" });
+      pdf.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", 0, 0, pageW, (h / sliceH) * pageH);
     }
-    canvas.width = canvas.height = 0;
     return new File([pdf.output("blob")], `${filename}.pdf`, { type: "application/pdf" });
   } finally {
     frame.remove();
@@ -210,8 +124,6 @@ function DocViewer({ html, title, onClose }) {
   const [note, setNote] = useState("");
   const [shared, setShared] = useState(false);
   const fileRef = useRef(null);
-  const buildRef = useRef(null);
-  const [busy, setBusy] = useState(false);
   const frameRef = useRef(null);
   const filename = fileNameOf(title);
 
@@ -220,20 +132,15 @@ function DocViewer({ html, title, onClose }) {
      itself as an .html file so the button still hands over something. */
   useEffect(() => {
     let dead = false;
-    /* Start after the paper has painted, so it opens instantly and the PDF is
-       built behind it. The promise is kept so a tap before it finishes waits for
-       the same build rather than starting another. */
-    const t = setTimeout(() => {
-      buildRef.current = buildPdf(html, filename, title)
-        .then((f) => { if (!dead) { fileRef.current = f; setState("ready"); } })
-        .catch(() => {
-          if (dead) return;
-          fileRef.current = new File([html], `${filename}.html`, { type: "text/html" });
-          setState("html");
-        });
-    }, 60);
-    return () => { dead = true; clearTimeout(t); };
-  }, [html, filename, title]);
+    buildPdf(html, filename)
+      .then((f) => { if (!dead) { fileRef.current = f; setState("ready"); } })
+      .catch(() => {
+        if (dead) return;
+        fileRef.current = new File([html], `${filename}.html`, { type: "text/html" });
+        setState("html");
+      });
+    return () => { dead = true; };
+  }, [html, filename]);
 
   /* The phone's back button / gesture closes the paper, not the whole system. */
   useEffect(() => {
@@ -266,25 +173,13 @@ function DocViewer({ html, title, onClose }) {
   /* Download first, then straight into sharing. On an iPhone the share sheet has
      "Save to Files" in it, and a separate download there would take the person
      out of the system with no way back, so it goes to the share sheet only. */
-  const downloadAndShare = async (hint = "") => {
-    let f = fileRef.current;
-    const waited = !f;
+  const downloadAndShare = async () => {
+    const f = fileRef.current;
+    if (!f) return;
     setNote("");
-    if (!f) {
-      /* Tapped before the PDF finished: wait for it instead of a dead button. */
-      setBusy(true);
-      try { await buildRef.current; } catch { /* falls back to html below */ }
-      setBusy(false);
-      f = fileRef.current;
-      if (!f) return;
-    }
     if (canShareFile(f)) {
-      /* A phone only opens the share sheet straight off a tap. After waiting,
-         that tap has gone stale on an iPhone, so ask for one more. */
-      if (waited && isIOS()) { setNote(`PDF is ready — tap the green button once more. ${hint}`.trim()); return; }
       if (!isIOS()) saveFile(f);
       await share(f);
-      if (hint) setNote(hint);
     } else {
       saveFile(f);
       setNote(`Saved as ${f.name}. Open WhatsApp or any app and attach it from your downloads.`);
@@ -294,11 +189,7 @@ function DocViewer({ html, title, onClose }) {
   const whatsapp = () =>
     window.open(`https://wa.me/?text=${encodeURIComponent(`${title} — ${filename}.pdf`)}`, "_blank", "noopener");
 
-  /* iPhone Safari prints the whole app, not the frame, when a frame is printed.
-     There the PDF goes to the share sheet, which has Print in it. Everywhere
-     else the paper prints straight away — no waiting for the PDF at all. */
   const print = () => {
-    if (isIOS()) { downloadAndShare("In the share list, choose Print."); return; }
     try { frameRef.current?.contentWindow?.focus(); frameRef.current?.contentWindow?.print(); }
     catch { setNote("This browser could not open printing from here."); }
   };
@@ -351,12 +242,12 @@ function DocViewer({ html, title, onClose }) {
         )}
         <div className="flex gap-2">
           <button
-            onClick={() => downloadAndShare()}
-            disabled={busy}
+            onClick={downloadAndShare}
+            disabled={!ready}
             className="flex-1 flex items-center justify-center gap-2 bg-[#15926A] text-white font-bold uppercase tracking-wide rounded-md py-3 disabled:opacity-50 active:scale-[0.99] transition-transform"
           >
-            {busy ? <Loader2 size={18} className="animate-spin" /> : shared ? <Check size={18} /> : <Download size={18} />}
-            {busy ? "Making PDF…" : shared ? "Shared — tap to send again" : "Download & Share"}
+            {!ready ? <Loader2 size={18} className="animate-spin" /> : shared ? <Check size={18} /> : <Download size={18} />}
+            {!ready ? "Preparing PDF…" : shared ? "Shared — tap to send again" : "Download & Share"}
           </button>
           {ready && (
             <button
