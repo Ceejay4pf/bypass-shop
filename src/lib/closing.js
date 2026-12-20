@@ -13,6 +13,7 @@
      shelf or change a receipt; stock is put back the usual way.
 --------------------------------------------------------- */
 import { paperCss, docCss, shopBlock, mainLine, amountInWords, kes, longDate, longDateTime } from "./docKit.js";
+import { collectionHtml, COLLECTION_CSS, feeAmount, PAYER_LABEL } from "./receiptCollection.js";
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -254,6 +255,7 @@ export function duplicateReceiptHtml({ info, accent = "#2563EB", receipt, user =
 <style>
   ${paperCss(accent)}
   ${docCss(accent)}
+  ${COLLECTION_CSS}
   .dup { display:inline-block; margin-top:8px; border:3px solid #5A6472; color:#5A6472; font-weight:800; font-size:14px; letter-spacing:3px; padding:3px 12px; border-radius:8px; text-transform:uppercase; }
   .stamp { display:inline-block; margin:8px 0 0 6px; border:3px solid ${tone}; color:${tone}; font-weight:800; font-size:14px; letter-spacing:3px; padding:3px 12px; border-radius:8px; text-transform:uppercase; }
 </style></head>
@@ -286,10 +288,15 @@ export function duplicateReceiptHtml({ info, accent = "#2563EB", receipt, user =
 
   <table class="under"><tbody><tr>
     <td><table class="box"><tr><th colspan="2">Payment</th></tr><tr><td>Method</td><td class="r b">${esc(r.method || "—")}</td></tr></table></td>
-    <td><table class="box sums"><tr class="grand"><td>Total</td><td class="r">${kes(r.total)}</td></tr></table></td>
+    <td><table class="box sums"><tr class="grand"><td>Total</td><td class="r">${kes(r.total)}</td></tr>${
+      feeAmount({ deliveryFee: r.deliveryFee })
+        ? `<tr><td>Delivery charge (${esc((PAYER_LABEL[r.deliveryFeePayer] || "").toLowerCase())})</td><td class="r">${kes(r.deliveryFee)}</td></tr>${r.deliveryFeePayer === "customer" ? `<tr class="grand"><td>Amount payable</td><td class="r">${kes(Number(r.total) + Number(r.deliveryFee))}</td></tr>` : ""}`
+        : ""
+    }</table></td>
   </tr></tbody></table>
 
   <div class="words"><b>Amount in words</b>${esc(amountInWords(r.total))}</div>
+  ${collectionHtml(r, { receiptNumber: r.number, escape: esc })}
   <div class="terms">This is a reprint of a receipt already issued. It is not a second sale and cannot be used to claim twice.</div>
   <div class="foot">${esc(info?.footer || "")}</div>
   <div class="mainshop">${mainLine(info)}</div>

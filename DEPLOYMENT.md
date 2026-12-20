@@ -186,3 +186,29 @@ Vercel automatically rebuilds and redeploys within a minute. That's it.
   can't corrupt the count.
 - ✅ Stock movement history is a **separate table**, so an item's audit trail
   survives even if the item is deleted.
+
+
+## Deploying the 20 December 2026 Link 5 update
+
+1. Install dependencies and verify locally:
+   ```bash
+   npm ci
+   npm test
+   npm run build
+   ```
+2. Commit and push the updated project to the GitHub branch connected to Vercel:
+   ```bash
+   git add .
+   git commit -m "Add Just Spare Auto Link 5 and ERP updates"
+   git push origin main
+   ```
+3. Vercel builds and deploys the pushed commit automatically when Git integration is connected.
+4. Supabase SQL is separate from Vercel. After multishop migrations 01–14 are complete,
+   run `supabase/multishop/16_jaspare_main_with_two_stores.sql` in the correct Supabase
+   project's SQL Editor (step 15 is superseded; do not run it). Do not run it before `public.add_shop(...)` exists.
+5. Verify Jaspare Auto opens a hub with Main shop, City Beans and Go Down; that the stores start empty;
+   and that Compare Stores works for an admin of the main shop.
+
+Do not upload `.env` to GitHub. Configure the `VITE_SUPABASE_URL` and
+`VITE_SUPABASE_ANON_KEY` values in Vercel Project Settings → Environment Variables.
+The `.env.example` file documents the required names.

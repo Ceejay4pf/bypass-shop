@@ -234,7 +234,7 @@ export function mergeCategories(extra = [], base = DEFAULT_CATEGORIES) {
 }
 
 /* ---- SECTIONS INSIDE SECTIONS ----
-   Twenty-four built-in sections plus everything three shops have added is a
+   Twenty-four built-in sections plus everything the shops have added is a
    long flat list to scroll one-handed at a counter. The answer was never fewer
    sections — it was fewer at the TOP. So a section can name another as its
    parent: Side Mirrors holds With Indicator and Plain, Bumpers holds front and

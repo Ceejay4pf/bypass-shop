@@ -3,13 +3,13 @@ import ReactDOM from "react-dom/client";
 import Shopfront from "./shopfront.jsx";
 import FrontDoor from "./FrontDoor.jsx";
 import ShopPicker from "./ShopPicker.jsx";
+import GroupHub from "./GroupHub.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
 import { DialogHost } from "./lib/dialogs.jsx";
 import { warmPdfTools } from "./DocViewer.jsx";
 import { forgetDoor } from "./lib/publicRoute.js";
 import {
-  KNOWN_SHOPS, resolveRoute, pathFor, mergeShops, findShop,
-} from "./lib/shopRoute.js";
+  KNOWN_SHOPS, resolveRoute, pathFor, mergeShops, findShop, storesOf } from "./lib/shopRoute.js";
 import { setShop } from "./lib/shopScope.js";
 import { applyShopSkin } from "./lib/shopSkin.js";
 import { fetchShops } from "./lib/api.js";
@@ -69,7 +69,7 @@ const ScreenLoading = () => (
 function Root() {
   const publicHost = import.meta.env.VITE_PUBLIC_HOST || "";
 
-  /* Starts from the two shops the app itself knows, so the picker is drawn on the
+  /* Starts from the five shops the app itself knows, so the picker is drawn on the
      first frame with no database round trip — and still works on a database that has
      never had supabase/multishop/ pasted into it. Replaced by the real rows the
      moment they arrive. */
@@ -160,7 +160,7 @@ function Root() {
      under the previous version is not carrying a setting nothing reads any more. */
   useEffect(() => { forgetDoor(window.localStorage); }, []);
 
-  const pickShop = useCallback((s) => goto("door", s.slug), [goto]);
+  const pickShop = useCallback((s) => goto(s.group ? "hub" : "door", s.slug), [goto]);
   const toPicker = useCallback(() => goto("picker"), [goto]);
   const pickDoor = useCallback(
     (which) => goto(which === "customer" ? "customer" : "staff", route.slug),
@@ -219,6 +219,17 @@ function Root() {
   if (route.view === "picker") {
     return (
       <ShopPicker shops={shops} onPick={pickShop} loading={loadingShops} onOwner={toOwner} />
+    );
+  }
+  if (route.view === "hub") {
+    return (
+      <GroupHub
+        shop={route.shop}
+        stores={storesOf(shops, route.slug)}
+        onOpen={(s) => goto("door", s.slug)}
+        onCompare={() => goto("staff", route.slug)}
+        onBack={chooseShop}
+      />
     );
   }
   if (route.view === "door") {

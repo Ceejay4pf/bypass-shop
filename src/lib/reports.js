@@ -183,6 +183,69 @@ export function bySection(sales, categories = []) {
     .sort((a, b) => b.revenue - a.revenue);
 }
 
+
+/* ---- MONTHLY WEEK COMPARISON ----
+   Calendar weeks run Monday-Sunday. The first and last buckets are clipped to
+   the selected month, so every sale appears once and the weekly figures add up
+   to the same month total shown above. */
+export function weeklyBuckets(sales = [], range) {
+  if (!range || !Number.isFinite(range.from) || !Number.isFinite(range.to)) return [];
+  const buckets = [];
+  const cursor = new Date(range.from);
+  cursor.setHours(0, 0, 0, 0);
+  let index = 1;
+  while (cursor.getTime() < range.to) {
+    const start = new Date(cursor);
+    const end = new Date(cursor);
+    end.setDate(end.getDate() + (7 - ((end.getDay() + 6) % 7)));
+    end.setHours(0, 0, 0, 0);
+    const clippedEnd = Math.min(end.getTime(), range.to);
+    buckets.push({
+      key: `week-${index}`, label: `Week ${index}`,
+      from: start.getTime(), to: clippedEnd, units: 0, revenue: 0, count: 0,
+      dateLabel: `${fmtDay(start.getTime())} – ${fmtDay(clippedEnd - 1)}`,
+    });
+    cursor.setTime(clippedEnd);
+    index += 1;
+  }
+  for (const sale of sales) {
+    const ts = Number(sale.ts);
+    const bucket = buckets.find((b) => ts >= b.from && ts < b.to);
+    if (!bucket) continue;
+    bucket.units += num(sale.qty);
+    bucket.revenue += num(sale.total);
+    bucket.count += 1;
+  }
+  return buckets;
+}
+
+/* Vehicles that customers actually bought parts for. Prefer the structured
+   vehicle fields on the inventory record; fall back to the sale's saved name. */
+export function topVehicles(sales = [], items = [], limit = 8) {
+  const byCode = new Map(items.map((item) => [item.code, item]));
+  const groups = new Map();
+  for (const sale of sales) {
+    const item = byCode.get(sale.code);
+    const brand = String(item?.brand || '').trim();
+    const model = String(item?.model || item?.series || '').trim();
+    let label = [brand, model].filter(Boolean).join(' ').trim();
+    if (!label) {
+      const saved = String(sale.name || '').trim();
+      // Best-effort label only; unknown vehicle details remain explicitly unknown.
+      const match = saved.match(/\b(Toyota|Nissan|Mazda|Subaru|Honda|Mitsubishi|Suzuki|Isuzu|Volkswagen|BMW|Mercedes[- ]Benz|Lexus|Daihatsu)\b\s+([A-Za-z0-9-]+)/i);
+      label = match ? `${match[1]} ${match[2]}` : '';
+    }
+    if (!label) continue;
+    const key = label.toLowerCase();
+    const row = groups.get(key) || { label, units: 0, revenue: 0, sales: 0 };
+    row.units += num(sale.qty);
+    row.revenue += num(sale.total);
+    row.sales += 1;
+    groups.set(key, row);
+  }
+  return [...groups.values()].sort((a, b) => b.units - a.units || b.revenue - a.revenue).slice(0, limit);
+}
+
 /* ---- TREND ----
    One point per day (or per month for a long period), zero-filled. The gaps
    matter: a dead Tuesday is a fact, and a chart that simply omits it draws a

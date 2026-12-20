@@ -37,6 +37,7 @@ import { selectParts, readCommand, readStockList } from "./command.js";
 import { periodRange, totals, topSelling, sellers, fmtDay, monthName } from "./reports.js";
 import { reorderLevel, isOutOfStock, isLowStock } from "../data.js";
 import { tidy } from "./parseParts.js";
+import { sellWords, partFits } from "./quickSale.js";
 /* help.js knows about the app; everything else in this file knows about the
    shop. Both are asked in the same box, in the same breath. */
 import { findHelp, isHowTo, HELP_MENU } from "./help.js";
@@ -914,6 +915,37 @@ export function askShop(
   };
 }
 
+function readSellRequest(text, { items = [], categories = [] } = {}) {
+  const raw = tidy(text);
+  const match = raw.match(/^(?:please\s+)?(?:sell|record\s+(?:a\s+)?sale\s+for|make\s+(?:a\s+)?sale\s+for)\s+(.+)$/i);
+  if (!match) return null;
+  const phrase = match[1].trim();
+  const words = sellWords(phrase);
+  if (!words.length) return answer("Which part should I sell?", ["Type the vehicle and part name, for example: sell Toyota Fielder front left headlight."]);
+  const hits = items.filter((item) => partFits(item, categories.find((c) => c.key === item.cat)?.label || "", words))
+    .sort((a, b) => Number(b.qty || 0) - Number(a.qty || 0));
+  if (hits.length === 1) {
+    const item = hits[0];
+    return answer("I identified the part", [
+      `${item.name || [item.brand, item.model].filter(Boolean).join(" ")} · ${item.code}`,
+      `Available quantity: ${Number(item.qty || 0)} · Shelf price: KES ${Number(item.price || 0).toLocaleString()}.`,
+      "Open the sale form to confirm quantity, actual selling price, customer and payment. Nothing is recorded until you confirm the sale.",
+    ], { topic: "sell", facts: [
+      { k: "Vehicle", v: [item.brand, item.model, item.series].filter(Boolean).join(" ") || "Not recorded" },
+      { k: "Position", v: item.side || "Not recorded" },
+      { k: "Stock code", v: item.code },
+    ], go: { tab: "sell", options: { code: item.code, action: "sell" }, label: "Open sale form" } });
+  }
+  if (hits.length > 1) {
+    return answer(`${hits.length} possible parts found`, ["I haven't chosen one because the description matches more than one stock item. Open Search and check the stock code, side and condition before selling."], {
+      topic: "sell",
+      rows: hits.slice(0, 8).map((item) => ({ a: item.code, b: item.name || [item.brand, item.model].filter(Boolean).join(" "), c: `${Number(item.qty || 0)} in stock`, note: [item.side, item.condition, item.location].filter(Boolean).join(" · ") })),
+      go: { tab: "search", options: { q: phrase }, label: "Review matching stock" },
+    });
+  }
+  return answer("I couldn't identify that part", [`No inventory item matched “${phrase}”. Check the vehicle, part name or position, or open Sales and use the New Part option if it is not in the system.`], { topic: "sell", go: { tab: "sell", options: {}, label: "Open Sales" } });
+}
+
 /* ---------- one door for both halves ----------
 
    Questions are read FIRST, and the order in which these two run is the whole
@@ -930,6 +962,12 @@ export function askShop(
    question prints a figure and changes nothing. So questions go first, and
    looksLikeAsk() is kept to real interrogatives so an order can never trip it. */
 export function readInstruction(text, ctx = {}) {
+  /* An explicit sell instruction is resolved against stock and handed to the
+     existing sale form. It never writes a sale automatically: the cashier still
+     checks the exact item and confirms price, quantity and payment. */
+  const sellRequest = readSellRequest(text, ctx);
+  if (sellRequest) return { ...sellRequest, raw: tidy(text) };
+
   /* A pasted LIST is looked for first, before either reader. Both of them work on
      a sentence, and a thirty-line list will contain a sentence somewhere — a line
      with "how many" in it, a line starting "new" — so whichever of them saw it
@@ -955,6 +993,7 @@ export const ASK_EXAMPLES = [
   "write a receipt",
   "how do i record a sale",
   "what is a part code made of",
+  "sell Toyota Fielder front left headlight",
   "add a category for boot lights",
   "put all quantities as one",
   "fastest way to add a lot of parts",

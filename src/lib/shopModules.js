@@ -2,7 +2,7 @@
    WHICH SCREENS A SHOP HAS
 
    Until now every shop had every screen. Three shops, one menu, twenty-five
-   entries — because all three do the same work: they buy parts, sell them, quote,
+   entries — because the full-service shops do the same work: they buy parts, sell them, quote,
    print, chase credit and keep books.
 
    Quick Jet Auto Spares does not. The owner asked for it plainly: "in this one
@@ -25,7 +25,7 @@
    shop's money out of another shop's sight.
 
    ADDING A SHOP CHANGES NOTHING HERE. A slug with no entry gets every screen, which
-   is what the first three have and what a fourth full shop should have too. Only a
+   is what the full-service shops have. Only a
    deliberately smaller shop needs a line.
 --------------------------------------------------------- */
 
@@ -40,6 +40,14 @@ const SCREENS_BY_SLUG = {
      shop that cannot be. Take this line out and everything still works — the four
      named screens are the first four entries. */
   "quickjet-autospares": ["inventory", "bulk", "search", "feed", "settings"],
+
+  /* JASPARE AUTO STORES (City Beans, Go Down). A store keeps stock only: inventory with
+     its prices, transfers between branches, the staff feed, print stock and the
+     reports of what was moved. No sales, customer orders or requests, quotations,
+     receipts, saved papers or credit accounts. Settings stays so staff can change
+     their own password. */
+  "jaspare-city-beans": ["inventory", "prices", "transfers", "feed", "print", "reports", "settings"],
+  "jaspare-go-down": ["inventory", "prices", "transfers", "feed", "print", "reports", "settings"],
 };
 
 /* ---------------------------------------------------------

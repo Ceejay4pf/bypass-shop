@@ -1,13 +1,14 @@
 # More than one shop in one database
 
-Bypass Shop Jaspare Branch, Sure Fit Auto Spares Ltd and Jeyden Auto Spares, sharing one
-Supabase project, seeing nothing of each other's stock.
+Five independent shops share one Supabase project while keeping their operational
+inventory, sales, receipts and finances separated: Motomate Auto Spares Shop, Sure Fit
+Auto Spares Ltd, Jeyden Auto Spares, Quick Jet Auto Spares and Just Spare Auto — Main
+Shop (Link 5).
 
-Not a fixed three. Steps 1–11 were written for two and are not counted anywhere; step 12
-builds `public.add_shop(...)`, which is how every shop after it is added — including
-Jaspare Auto, the main shop above these branches, which has not been created yet. The app
-reads `public.shops`, so a shop is an insert and not a release: nothing here needs a deploy
-to appear.
+Steps 1–11 establish the multi-shop foundation. Step 12 creates the reusable
+`public.add_shop(...)` function; steps 12–15 add Jeyden, Quick Jet and Just Spare Auto
+Main Shop. The app reads `public.shops`, so a shop becomes available when its database
+row exists; the Vercel deploy and the Supabase migration are separate operations.
 
 The plan these files came from, with the reasoning and the alternatives that were
 rejected, is `../MULTI_SHOP_PLAN.md`. This file is just how to run them.
@@ -171,3 +172,14 @@ somebody knows which branch holds what.
 real places (`MAIN`, `JEY`) are created. The other five exist as a hardcoded array
 in one prototype file with no stock behind them; each is one `insert` whenever it
 becomes real.
+
+
+## Jaspare Auto — the main shop with two stores (step 16)
+
+Run `16_jaspare_main_with_two_stores.sql` after steps 01–14. Step 15 is superseded and must not be run.
+
+- **Jaspare Auto — Main Shop** (`jaspare-main`): its own stock.
+- **City Beans — Store 1** (`jaspare-city-beans`) and **Go Down — Store 2** (`jaspare-go-down`): each a real shop with its own stock, sales, receipts and books, linked to the main shop by `shops.parent_shop_id`.
+- Admins and managers of the main shop get the same role in both stores, so one account opens each shelf separately. Re-run `select public.sync_group_members('jaspare-main');` after adding someone to the main shop.
+- `/jaspare-main` opens a hub (main shelf, City Beans, Go Down) instead of the ordinary door. Admins see **Compare Stores** inside the main shop: stock, sales and ranking by person, by period.
+- No stock is moved or copied. Existing stock stays where it is. If the step-15 row was already created it is renamed, not duplicated.

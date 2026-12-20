@@ -27,6 +27,7 @@ import {
 import * as api from "./lib/api.js";
 import StockSheet from "./StockSheet.jsx";
 import ProfileTab, { markPresent } from "./ProfileTab.jsx";
+import { setPendingRoom, dmRoom } from "./lib/workchat.js";
 import { generateCode, isLowStock } from "./data.js";
 import { cacheAge } from "./lib/stockCache.js";
 import { orderToDraft } from "./lib/receiptDraft.js";
@@ -43,6 +44,7 @@ import {
 import { QuickTab, LedgerTab } from "./quick.jsx";
 import { PapersTab } from "./DocViewer.jsx";
 import { FinanceTab } from "./finance.jsx";
+import StoresCompare from "./StoresCompare.jsx";
 import ShopMark from "./ShopMark.jsx";
 
 // `admin: true` = admin-only screen. `cap: "<key>"` = needs that capability
@@ -81,6 +83,9 @@ const NAV = [
   { id: "print", label: "Print Stock", icon: Printer },
   { id: "reports", label: "Reports", icon: FileBarChart },
   { id: "finance", label: "Financial Statements", icon: Scale, admin: true },
+  /* Only the oversight shops (Jaspare Auto main and Motomate). Hidden everywhere else
+     by the `oversight` test in the menu filter below; the database enforces it too. */
+  { id: "stores", label: "Compare Shops", icon: FileBarChart, admin: true, oversight: true },
   { id: "permissions", label: "My Permissions", icon: ShieldCheck, staffOnly: true },
   { id: "approvals", label: "Staff Approvals", icon: UserCheck, admin: true },
   { id: "me", label: "Staff Profiles", icon: UserCheck },
@@ -473,6 +478,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
     shopSlug,
     NAV.filter((n) => {
       if (!screenAllowed(shopSlug, n.id)) return false;
+      if (n.oversight && !shop?.oversight) return false;
       if (n.admin) return admin;
       if (n.staffOnly) return !admin;
       if (n.cap) return can(n.cap);
@@ -770,7 +776,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
       return;
     }
     showToast(
-      `Sold ${sale.qty} × ${sale.code}${sale.deduct === false ? " (from another branch — stock unchanged)" : ""}` +
+      `Sold ${sale.qty} × ${sale.code}${sale.deduct === false ? " (from another branch — stock unchanged)" : ""}${sale.fromMain ? " (moved here from the main shop)" : ""}` +
         `${sale.collection?.fulfilment === "pending" ? " · to be collected" : ""} — sent to ${shopTitle}` +
         `${r.short ? ". Fewer were in stock than you sold — check the count" : ""}`,
       sale.paid && !r.short ? "ok" : "warn");
@@ -840,6 +846,23 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
     let ok = false;
     await run(async () => { await api.updateItem(code, patch, user); ok = true; }, `Updated ${code}`);
     return ok;
+  };
+  const handleBulkEditItems = async (changes) => {
+    const done = [];
+    const failed = [];
+    for (const change of changes) {
+      try {
+        await api.updateItem(change.code, { name: change.description }, user, { batch: true, reason: "Bulk description update" });
+        done.push({ code: change.code, name: change.description });
+      } catch (e) { failed.push({ code: change.code, error: e?.message || String(e) }); }
+    }
+    if (done.length) {
+      try { await api.addBatchNotification({ type: "adjust", by_name: user, parts: done }); }
+      catch { showToast("Descriptions were saved, but the batch activity summary could not be written.", "warn"); }
+      await reloadItems();
+      showToast(`${done.length} descriptions updated${failed.length ? `; ${failed.length} failed` : ""}`, failed.length ? "warn" : "ok");
+    }
+    return { done, failed };
   };
   // Bulk actions from the Inventory multi-select toolbar.
   // Several parts leaving together share one answer about where they went,
@@ -1054,6 +1077,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
           items={items}
           categories={CATEGORIES}
           onSave={handleEditItem}
+          onBulkSave={handleBulkEditItems}
           onAdjust={handleAdjust}
           initialCode={pickFor("edit") || pickFor("info")}
           focusInfo={Boolean(pickFor("info"))}
@@ -1147,7 +1171,14 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
       {id === "notify" && admin && (
         <NotifyTab notifications={notifications} admin={admin} onChanged={refreshAfterUndo} />
       )}
-      {id === "me" && <ProfileTab userId={session.user.id} userName={user} />}
+      {id === "me" && (
+        <ProfileTab
+          userId={session.user.id}
+          userName={user}
+          /* "Message" on somebody's profile opens the feed already on their chat. */
+          onMessage={(uid) => { setPendingRoom(dmRoom(uid)); assistantGo("feed"); }}
+        />
+      )}
       {id === "print" && admin && <StockSheet items={items} byName={user} />}
       {id === "print" && <PrintStockTab items={items} categories={CATEGORIES} />}
       {id === "reports" && (
@@ -1175,6 +1206,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
           initialView={handoffFor("finance")?.view || "statements"}
         />
       )}
+      {id === "stores" && admin && shop?.oversight && <StoresCompare shop={shop} />}
       {id === "permissions" && !admin && <MyPermissionsTab userId={session.user.id} />}
       {id === "approvals" && admin && <ApprovalsTab currentUserId={session.user.id} />}
       {id === "settings" && (

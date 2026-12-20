@@ -93,7 +93,7 @@ export const SLIDES = [
 
 /* ---- WHICH SHOP SEES WHICH CARS FIRST ----
 
-   Two shops sharing one login screen is two shops advertising the same five cars in
+   Multiple shops sharing one login screen can look like one business advertising the same five cars in
    the same order, and the owner is right that it reads as one business. So the shops
    do not share an opening.
 

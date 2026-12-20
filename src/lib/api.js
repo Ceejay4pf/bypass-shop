@@ -403,13 +403,23 @@ export async function updateItem(code, patch, byName, { batch = false, reason = 
     "side", "variant", "color", "name", "price", "min", "location",
     "supplier", "notes", "images", "status",
   ];
-  const full = itemToRow({ code, ...patch });
-  const row = {};
+  /* PATCH ONLY THE FIELDS THE CALLER ACTUALLY SENT. A partial edit (such as
+     replacing 50 descriptions at once) must not turn every omitted field into
+     NULL. Full edit forms still send all their fields and behave exactly as before. */
   const map = { yearFrom: "year_from", yearTo: "year_to", min: "min_qty" };
+  const nullable = new Set(["series", "variant", "color", "location", "supplier", "notes"]);
+  const row = {};
   for (const k of allowed) {
+    if (!Object.prototype.hasOwnProperty.call(patch || {}, k)) continue;
     const col = map[k] || k;
-    if (col in full) row[col] = full[col];
+    let value = patch[k];
+    if (nullable.has(k)) value = value || null;
+    if (k === "min" && value === "") value = null;
+    if (k === "images") value = Array.isArray(value) ? value : [];
+    if (k === "status") value = value || "Active";
+    row[col] = value;
   }
+  if (!Object.keys(row).length) throw new Error("No part details were supplied to update.");
   const { data, error } = await shopFrom("inventory")
     .update(row)
     .eq("code", code)
@@ -649,9 +659,9 @@ export async function addStockBulk(codes, amount, byName) {
 /* ---- PUTTING A PRICE ON THE SHELF ----
 
    One part, price only. Written as its own update rather than through updateItem so
-   the request carries the single column it means to change: updateItem builds a full
-   row and relies on the undefined fields being dropped on the way out, which is true
-   and is not something a price sweep over six hundred parts should depend on.
+   the request carries the single column it means to change and can record the old
+   and new price together. updateItem also supports safe partial patches now, but
+   this path remains useful for price-specific audit details.
 
    The ledger line is the point of doing it this way at all. A price that changed and
    cannot be traced to who changed it and when is the same argument every month, so
@@ -976,15 +986,28 @@ async function postSale(sale, legacy) {
 }
 
 export async function sellItem(args, byName) {
-  const { code, qty, buyer = "", phone = "", paid, total, method = "Cash",
-          deduct = true, sourceBranch = "", collection = null, when = null } = args;
+  const { qty, buyer = "", phone = "", paid, total, method = "Cash",
+          deduct = true, sourceBranch = "", collection = null, when = null, fromMain = null } = args;
+  let code = args.code;
+  let movedFrom = "";
+  if (fromMain) {
+    /* The part is on the MAIN shop's shelf. Move it here first, then sell it as an
+       ordinary sale of this shop's own stock, so the receipt, Undo, M-Pesa and the
+       books treat it like any other sale. Needs a connection: a move cannot be
+       queued on a phone, because the main shop's count has to be checked now. */
+    if (isOffline()) throw new Error("Taking a part from the main shop needs a connection. Try again when there is signal.");
+    const moved = await pullFromMain({ code: fromMain.code || code, qty, when, note: "Taken for a sale" }, byName);
+    code = moved.toCode;
+    movedFrom = moved.fromName || "the main shop";
+  }
   const name = args.name || (isOffline() ? code : await itemName(code));
   return postSale({
-    kind: "sell", code, name, qty, buyer, phone, paid, total, method, deduct,
+    kind: "sell", code, name, qty, buyer, phone, paid, total, method, deduct: fromMain ? true : deduct,
     by: byName, collection,
     ts: when instanceof Date && !isNaN(when) ? when.toISOString() : null,
-    reason: deduct ? undefined : `From ${sourceBranch || "another branch"} — not deducted here`,
-  }, () => legacySellItem({ code, qty, buyer, phone, paid, total, method, deduct, sourceBranch }, byName));
+    reason: fromMain ? `Supplied by ${movedFrom} — moved here for this sale`
+      : deduct ? undefined : `From ${sourceBranch || "another branch"} — not deducted here`,
+  }, () => legacySellItem({ code, qty, buyer, phone, paid, total, method, deduct: fromMain ? true : deduct, sourceBranch }, byName));
 }
 
 export async function recordManualSale(args, byName) {
@@ -1443,6 +1466,16 @@ export function rowToReceipt(r) {
        supabase/receipt_sources.sql. */
     fromQuote: r.from_quote || "",
     fromSales: Array.isArray(r.from_sales) ? r.from_sales : [],
+    deliveryFee: Number(r.delivery_fee) || 0,
+    deliveryFeePayer: r.delivery_fee_payer || "",
+    collectionStatus: r.collection_status || "not_requested",
+    collectionMethod: r.collection_method || "",
+    recipientName: r.recipient_name || "",
+    recipientPhone: r.recipient_phone || "",
+    collectionAt: r.collection_at ? new Date(r.collection_at).getTime() : 0,
+    collectionSignature: r.collection_signature || "",
+    collectionSignatureSource: r.collection_signature_source || "",
+    collectionNote: r.collection_note || "",
     by: r.created_by || "",
   };
 }
@@ -1487,8 +1520,37 @@ export async function saveReceipt(rc, byName) {
     from_sales: rc.fromSales || [],
     created_by: byName || null,
   };
+  /* The collection / delivery columns only exist once supabase/receipt_collection.sql
+     has been run. Sending them on EVERY receipt made every receipt fail on a database
+     that has not had it yet — so they travel only when this receipt actually uses one.
+     Until then nothing changes, and once the migration is run they are written as
+     soon as somebody fills them in. */
+  const collection = {
+    delivery_fee: Number(rc.deliveryFee) || 0,
+    delivery_fee_payer: rc.deliveryFeePayer || null,
+    collection_status: rc.collectionStatus && rc.collectionStatus !== "not_requested" ? rc.collectionStatus : null,
+    collection_method: rc.collectionMethod || null,
+    recipient_name: rc.recipientName || null,
+    recipient_phone: rc.recipientPhone || null,
+    collection_at: rc.collectionAt ? new Date(rc.collectionAt).toISOString() : null,
+    collection_signature: rc.collectionSignature || null,
+    collection_signature_source: rc.collectionSignatureSource || null,
+    collection_note: rc.collectionNote || null,
+  };
+  for (const [k, v] of Object.entries(collection)) {
+    if (v !== null && v !== 0) row[k] = v;
+  }
   const { data, error } = await shopFrom("receipts").insert(row).select().single();
-  if (error) throw error;
+  if (error) {
+    /* A database that has not had supabase/receipt_collection.sql run rejects the
+       new columns by name. Say which file fixes it instead of showing a raw
+       Postgres message to someone at the counter. */
+    const usedCollection = Object.keys(collection).some((k) => k in row);
+    if (usedCollection && /delivery_fee|collection_|recipient_|schema cache|does not exist/i.test(error.message || "")) {
+      throw new Error("Delivery / signature details need a one-time database update. Run supabase/receipt_collection.sql in the Supabase SQL editor, then save again.");
+    }
+    throw error;
+  }
   return rowToReceipt(data);
 }
 
@@ -1606,6 +1668,9 @@ function rowToTransfer(t) {
     qty: Number(t.qty) || 0,
     note: t.note || "",
     by: t.by_name || "",
+    /* A record made by transfer_stock / pull_from_main carries a ref shared by both
+       shops' rows, and the stock really moved. One without it is the old note-only kind. */
+    moved: Boolean(t.ref),
   };
 }
 
@@ -1633,6 +1698,50 @@ export async function addTransfer({ direction, otherBranch, code, item, qty, not
     .single();
   if (error) throw error;
   return rowToTransfer(data);
+}
+
+/* ---- REAL STOCK MOVES (supabase/stock_from_main.sql) ----
+   The shops stock can move between: the main shop, its stores and Motomate. Empty when
+   the file has not been run or this account is not in that group, which is how the
+   screens know to stay hidden. */
+export async function fetchStockGroup() {
+  const { data, error } = await supabase.rpc("stock_group_shops");
+  if (error) return [];
+  return Array.isArray(data) ? data : [];
+}
+
+export async function transferStock({ fromShop, toShop, code, qty, when = null, note = "" }, byName) {
+  const { data, error } = await supabase.rpc("transfer_stock", {
+    p_from: fromShop, p_to: toShop, p_code: code, p_qty: Math.floor(Number(qty) || 0),
+    p_when: when instanceof Date && !isNaN(when) ? when.toISOString() : null,
+    p_note: note || null, p_by: byName || null,
+  });
+  if (error) throw moveError(error);
+  return data;
+}
+
+/* What the main shop has, for the Sales screen. Read-only. */
+export async function searchMainStock(query, limit = 20) {
+  const { data, error } = await supabase.rpc("main_stock_search", { p_query: query || "", p_limit: limit });
+  if (error) throw moveError(error);
+  return (data || []).map(rowToItem);
+}
+
+export async function pullFromMain({ code, qty, when = null, note = "" }, byName) {
+  const { data, error } = await supabase.rpc("pull_from_main", {
+    p_to: currentShopId(), p_code: code, p_qty: Math.floor(Number(qty) || 0),
+    p_when: when instanceof Date && !isNaN(when) ? when.toISOString() : null,
+    p_note: note || null, p_by: byName || null,
+  });
+  if (error) throw moveError(error);
+  return data;
+}
+
+function moveError(e) {
+  if (e?.code === "PGRST202" || /could not find the function/i.test(e?.message || "")) {
+    return new Error("Run supabase/stock_from_main.sql in the Supabase SQL editor to switch this on.");
+  }
+  return new Error(e?.message || String(e));
 }
 
 export async function deleteTransfer(id) {
@@ -2091,11 +2200,15 @@ export function rowToMessage(r) {
        typed it. shopId is kept as the fact the delete rule is checked against. */
     shopId: r.shop_id || "",
     shopName: r.shop_name || "",
+    /* Who a direct message is for. Empty means the shared room everybody reads. The
+       column comes from supabase/staff_dm.sql; before that is run it is simply absent
+       and every message reads as a shared one. */
+    toUser: r.to_user || null,
   };
 }
 
 // Load recent messages, oldest first (so the newest sits at the bottom).
-export async function fetchMessages(limit = 200) {
+export async function fetchMessages(limit = 400) {
   /* supabase.from, not shopFrom, and that is the whole feature: this is the one
      shop-stamped table read WITHOUT narrowing to the shop on screen. */
   const { data, error } = await supabase.from("messages")
@@ -2106,7 +2219,7 @@ export async function fetchMessages(limit = 200) {
   return (data || []).map(rowToMessage).reverse();
 }
 
-export async function sendMessage({ userId, author, body }) {
+export async function sendMessage({ userId, author, body, toUser = null }) {
   const text = String(body || "").trim();
   if (!text) return;
   /* Stamped by hand, because messages is no longer a scoped table and so nothing
@@ -2120,6 +2233,9 @@ export async function sendMessage({ userId, author, body }) {
       user_id: userId, author, body: text,
       shop_id: currentShopId() || null,
       shop_name: shop.name || null,
+      /* Only sent when it is a direct message, so the shared room keeps working on a
+         database that has not had supabase/staff_dm.sql run yet. */
+      ...(toUser ? { to_user: toUser } : {}),
     })
     .select()
     .single();
@@ -3003,4 +3119,23 @@ export function subscribeCustomerOrders(onChange) {
     .on("postgres_changes", { event: "*", schema: "public", table: "customer_orders" }, () => onChange())
     .subscribe();
   return () => supabase.removeChannel(ch);
+}
+
+/* ---- JASPARE AUTO: compare the main shop with its stores ----
+   Not shopRpc: this is deliberately NOT narrowed to the signed-in shop. The database
+   function checks that the caller is an admin or manager of the MAIN shop and
+   raises otherwise (supabase/multishop/16). */
+export async function fetchGroupOverview(mainSlug, from, to) {
+  const { data, error } = await supabase.rpc("group_overview", {
+    p_slug: mainSlug,
+    p_from: new Date(from).toISOString(),
+    p_to: new Date(to).toISOString(),
+  });
+  if (error) {
+    if (/group_overview|schema cache|does not exist/i.test(error.message || "")) {
+      throw new Error("Run supabase/multishop/16_jaspare_main_with_two_stores.sql in the Supabase SQL editor to switch this on.");
+    }
+    throw error;
+  }
+  return data || { locations: [], people: [] };
 }

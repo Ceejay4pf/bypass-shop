@@ -49,6 +49,9 @@ export const KNOWN_SHOPS = [
     phone: "+254729695400",
     tagline: "Main shop — body parts, lights, mirrors and glass",
     ready: true,
+    /* Same reach as Jaspare Auto (main): its admins can open every shelf and compare
+       every shop. See supabase/multishop/16. */
+    oversight: true,
   },
   {
     slug: "surefit-autoparts",
@@ -107,14 +110,48 @@ export const KNOWN_SHOPS = [
     ready: false,
     setupFile: "supabase/multishop/14_quickjet_fourth_shop.sql",
   },
+  {
+    /* JASPARE AUTO — THE MAIN SHOP, WITH TWO STORES INSIDE IT.
+       `group: true` makes its address open a hub (main shelf, City Beans, Go Down)
+       instead of the ordinary front door, so its link is not the same shape as the
+       other shops'. The main shop keeps stock of its own; each store below is a real
+       shop with its own stock, sales and books, linked to this one by
+       shops.parent_shop_id. Main-shop admins can open each store separately and
+       compare them from the "Compare Stores" screen. Nothing is merged. */
+    slug: "jaspare-main",
+    name: "Jaspare Auto — Main Shop",
+    phone: "",
+    tagline: "Main shop · its own stock, plus City Beans and Go Down",
+    ready: false,
+    oversight: true,
+    setupFile: "supabase/multishop/16_jaspare_main_with_two_stores.sql",
+  },
+  {
+    slug: "jaspare-city-beans",
+    name: "City Beans — Store 1",
+    phone: "",
+    tagline: "Jaspare Auto · Store 1 · stock of its own",
+    ready: false,
+    parentSlug: "jaspare-main",
+    storeNo: 1,
+    setupFile: "supabase/multishop/16_jaspare_main_with_two_stores.sql",
+  },
+  {
+    slug: "jaspare-go-down",
+    name: "Go Down — Store 2",
+    phone: "",
+    tagline: "Jaspare Auto · Store 2 · stock of its own",
+    ready: false,
+    parentSlug: "jaspare-main",
+    storeNo: 2,
+    setupFile: "supabase/multishop/16_jaspare_main_with_two_stores.sql",
+  },
 ];
 
-/* NOT A LIST OF ALL THE SHOPS THERE WILL BE. Jaspare Auto — the main shop above
-   these branches — has not been created yet, and nothing here counts the entries or
-   assumes there are three: the picker maps the array, mergeShops replaces it with
-   whatever the table holds, and each per-shop list (skins, roles, openings) falls
-   back to a default for a slug it has never seen. A fourth shop is one more entry
-   here and one more paste of multishop/12, which is the point. */
+/* FALLBACK DIRECTORY, NOT THE DATABASE OF RECORD. The known shop tiles (four independent shops, plus Jaspare Auto with its two stores) keep
+   the picker useful before every migration has been applied. Once public.shops is
+   available, mergeShops activates database-backed tiles and keeps pending known
+   shops visible. A new shop still needs its own migration and membership. */
 
 /* The shop the old links belong to. Every address written before there was more
    than one shop meant this one, and always will. */
@@ -218,7 +255,9 @@ export function resolveRoute({ host = "", path = "", publicHost = "", shops = KN
   const shop = findShop(list, seg[0]);
   if (!shop) return { view: "unknown", slug: seg[0], shop: null };
 
-  if (seg.length === 1) return { view: "door", slug: shop.slug, shop };
+  /* The main shop's own address opens the hub — main shelf, City Beans, Go Down —
+     not the plain customer-or-staff door every other shop has. */
+  if (seg.length === 1) return { view: shop.group ? "hub" : "door", slug: shop.slug, shop };
 
   const what = seg[1];
   if (STAFF_SEGMENTS.includes(what)) return { view: "staff", slug: shop.slug, shop };
@@ -304,6 +343,12 @@ export function mergeShops(rows) {
         tagline: r.tagline || known?.tagline || "",
         ready: true,
         fromDb: true,
+        /* The group relationship is carried by the build, not the public shop list,
+           so the picker can nest the stores without the database's internal ids. */
+        group: known?.group || false,
+        oversight: known?.oversight || false,
+        parentSlug: known?.parentSlug || "",
+        storeNo: known?.storeNo || 0,
       };
     });
 
@@ -311,4 +356,25 @@ export function mergeShops(rows) {
      build knows about that the table has not got to yet. */
   const have = new Set(fromDb.map((s) => s.slug));
   return [...fromDb, ...known.filter((s) => !have.has(clean(s.slug)))];
+}
+
+/* The shops that sit inside a group shop, in store order. */
+export function storesOf(list, slug) {
+  const want = clean(slug);
+  return (Array.isArray(list) ? list : [])
+    .filter((s) => clean(s.parentSlug) === want)
+    .sort((a, b) => (a.storeNo || 0) - (b.storeNo || 0));
+}
+
+/* What the picker lists at the top level: stores are reached through their main shop. */
+export function topLevelShops(list) {
+  /* The main shop is one ordinary shop now (no hub), so its stores are listed as
+     their own tiles right under it instead of being hidden behind a hub. */
+  const all = Array.isArray(list) ? list : [];
+  const out = [];
+  for (const s of all.filter((x) => !x.parentSlug)) {
+    out.push(s);
+    for (const c of storesOf(all, s.slug)) out.push(c);
+  }
+  return out;
 }

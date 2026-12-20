@@ -2,6 +2,7 @@ import React from "react";
 import { Store, ArrowRight, Phone, Clock, ShieldCheck } from "lucide-react";
 import { SlidePictures, useSlideshow } from "./PartsShow.jsx";
 import { SLIDES } from "./lib/slides.js";
+import { topLevelShops } from "./lib/shopRoute.js";
 
 /* ---------------------------------------------------------
    WHICH SHOP? — the landing page
@@ -68,7 +69,7 @@ export default function ShopPicker({ shops = [], onPick, loading = false, onOwne
           <p className="text-center text-[#6F8299] text-[11px] mb-3">Checking for other shops…</p>
         )}
 
-        {shops.map((s) => {
+        {topLevelShops(shops).map((s) => {
           const open = s.ready !== false;
           const tel = String(s.phone || "").replace(/[^\d+]/g, "");
 
@@ -142,7 +143,7 @@ export default function ShopPicker({ shops = [], onPick, loading = false, onOwne
             It looks nothing like a shop tile on purpose. Deliberately quiet and
             deliberately not hidden: a customer reading this page should be able to see
             it and have no reason to care, and pretending an address is secret is not a
-            lock. The lock is the password, and behind that a two-name list in the
+            lock. The lock is the password, and behind that an explicit owner allowlist in the
             database. */}
         {onOwner ? (
           <button

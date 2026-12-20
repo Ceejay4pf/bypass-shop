@@ -48,6 +48,7 @@ import { getDeviceId, thisDeviceLabel, agoText } from "./lib/device.js";
 import { SHOP_INFO } from "./lib/shopInfo.js";
 import { currentShopSlug, currentShopId } from "./lib/shopScope.js";
 import { pendingQty, useOfflineQueue } from "./lib/offlineQueue.js";
+import WorkChat from "./WorkChat.jsx";
 /* The M-Pesa prompt at the counter. Which shops have a till of their own, what
    counts as a Kenyan mobile number, and what each answer from Safaricom means —
    pure and node-testable, and holding no key of any kind. See the note at the top
@@ -64,6 +65,9 @@ import { salesReportHtml } from "./lib/ledgerPrint.js";
 import { printDoc, printHtml } from "./financeUI.jsx";
 import { openDocument } from "./DocViewer.jsx";
 import { findDuplicateGroups, dupKey } from "./lib/duplicates.js";
+import { sellWords, partFits } from "./lib/quickSale.js";
+import { pickFor as requestPickFor, toggleChoice, buildRequestLines } from "./lib/requestPicks.js";
+import { readReplacement, copyText as bulkCopyText } from "./lib/bulkDescriptions.js";
 import { compactBlock } from "./lib/compactStock.js";
 import { summarizeByCar, positionsToShow, fitsFor, shareText, DOOR_POSITIONS, gridPositionsFor } from "./lib/carStock.js";
 import { gridStockHtml, fitGrid } from "./lib/gridStock.js";
@@ -81,6 +85,11 @@ import {
 } from "./lib/shopSkin.js";
 import { setupFor } from "./lib/setupNeeded.js";
 import { InstallCard } from "./InstallApp.jsx";
+import CollectionPanel from "./CollectionPanel.jsx";
+import {
+  emptyCollection, customerDeliveryCharge, validateCollection, toReceiptFields,
+  collectionHtml, COLLECTION_CSS, deliveryRowsHtml, feeAmount, STATUS_LABEL as COLLECTION_STATUS_LABEL,
+} from "./lib/receiptCollection.js";
 import SetupNotice from "./SetupNotice.jsx";
 /* How tightly a printed stock list packs its rows, and the stamp that goes on
    every page. Pure, so the page count promised on screen is worked out by the
@@ -6073,20 +6082,33 @@ export function AddStockTab({ items, categories, onAddStock, initialCode = "" })
    arrived, or selling four that nobody bought, both put a lie in the day's
    figures. So a correction goes in as a correction - through api.adjustQty,
    which asks why and records it under the person's name. */
-export function EditPartsTab({ items, categories, onSave, onAdjust, initialCode = "", focusInfo = false }) {
+export function EditPartsTab({ items, categories, onSave, onBulkSave, onAdjust, initialCode = "", focusInfo = false }) {
   const [query, setQuery] = useState("");
   // A part long-pressed in Search arrives already open for editing.
   const [selected, setSelected] = useState(
     () => (initialCode ? items.find((i) => i.code === initialCode) || null : null)
   );
+  const [bulkMode, setBulkMode] = useState(false);
+  const [selectedCodes, setSelectedCodes] = useState([]);
+  const [replacementText, setReplacementText] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkMessage, setBulkMessage] = useState("");
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = q
       ? items.filter((i) => matchesQuery(i, categories.find((c) => c.key === i.cat), q))
       : items;
-    return list.slice(0, 20);
-  }, [items, categories, query]);
+    return list.slice(0, bulkMode ? 1000 : 20);
+  }, [items, categories, query, bulkMode]);
+  /* In the stock list's own order, NOT the order the boxes were ticked in. The pasted
+     list is matched to these by position, so the order has to be something a person
+     can predict: the same order they see on screen and the same order Copy gives. */
+  const selectedItems = useMemo(() => {
+    const set = new Set(selectedCodes);
+    return items.filter((i) => set.has(i.code));
+  }, [selectedCodes, items]);
+  const parsed = useMemo(() => readReplacement(replacementText, selectedItems), [replacementText, selectedItems]);
 
   if (selected) {
     /* The row as it stands now, not as it was when it was tapped. It matters
@@ -6116,37 +6138,126 @@ export function EditPartsTab({ items, categories, onSave, onAdjust, initialCode 
     );
   }
 
+  const copyOriginals = async () => {
+    try {
+      await navigator.clipboard.writeText(bulkCopyText(selectedItems));
+      setBulkMessage(`Copied ${selectedItems.length} lines. Change the descriptions, keep the order, and paste the whole list back below.`);
+    } catch {
+      setBulkMessage("This phone would not allow copying. Press and hold the Original column below to copy it by hand.");
+    }
+  };
+
+  const applyBulk = async () => {
+    if (!selectedItems.length) { setBulkMessage("Select at least one part first."); return; }
+    if (!parsed.countOk) {
+      setBulkMessage(`You pasted ${parsed.pasted} line${parsed.pasted === 1 ? "" : "s"} for ${selectedItems.length} selected part${selectedItems.length === 1 ? "" : "s"}. The counts must match; nothing has been changed.`);
+      return;
+    }
+    if (parsed.errors.length) { setBulkMessage(`${parsed.errors[0]} Nothing has been changed.`); return; }
+    const changes = parsed.changes;
+    if (!changes.length) { setBulkMessage("Every pasted description is the same as it already is, so there is nothing to change."); return; }
+    const confirmed = await askConfirm({
+      title: `Update ${changes.length} description${changes.length === 1 ? "" : "s"}?`,
+      message: `Only the description (name) changes${parsed.unchanged ? `; ${parsed.unchanged} line${parsed.unchanged === 1 ? " is" : "s are"} already identical and will be left alone` : ""}. Stock codes, quantities, prices, vehicle fields, shelf, photos and sales history stay exactly as they are.`,
+      confirmLabel: "Update descriptions",
+    });
+    if (!confirmed) return;
+    setBulkBusy(true); setBulkMessage("");
+    let failed = [];
+    let done = 0;
+    if (onBulkSave) {
+      try {
+        const result = await onBulkSave(changes);
+        done = result?.done?.length || 0;
+        failed = (result?.failed || []).map((f) => (typeof f === "string" ? f : f.code));
+      } catch (e) { failed = changes.map((c) => c.code); setBulkMessage(e?.message || "Bulk update failed."); }
+    } else {
+      for (const change of changes) {
+        try {
+          const ok = await onSave(change.code, { name: change.description });
+          if (ok === false) failed.push(change.code); else done += 1;
+        } catch { failed.push(change.code); }
+      }
+    }
+    setBulkBusy(false);
+    setBulkMessage(failed.length
+      ? `${done} updated. ${failed.length} did not save (${failed.join(", ")}). Only those are left selected so you can try them again.`
+      : `Done: ${done} description${done === 1 ? "" : "s"} updated.`);
+    if (failed.length) {
+      const retry = changes.filter((c) => failed.includes(c.code));
+      setSelectedCodes(retry.map((c) => c.code));
+      setReplacementText(retry.map((c) => `${c.code}\t${c.description}`).join("\n"));
+    } else { setSelectedCodes([]); setReplacementText(""); }
+  };
+
   return (
     <div className="bp-fade-up">
       <SectionTitle eyebrow="Admin · manage parts" title="Edit Parts" />
       <div className="text-[#5A6472] text-xs mb-3">
-        Pick a part to edit its details, its price, or the number on the shelf if
-        the system has it wrong.
+        Pick a part to edit its details, or select multiple parts to copy and replace their descriptions in one operation.
+      </div>
+      <div className="flex gap-2 mb-3">
+        <button onClick={() => { setBulkMode(false); setSelectedCodes([]); setBulkMessage(""); }} className={`flex-1 rounded-md px-3 py-2 text-xs font-bold border ${!bulkMode ? "bg-[#2563EB] text-white border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>Single edit</button>
+        <button onClick={() => { setBulkMode(true); setSelected(null); }} className={`flex-1 rounded-md px-3 py-2 text-xs font-bold border ${bulkMode ? "bg-[#2563EB] text-white border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>Bulk description editor</button>
       </div>
       <div className="relative mb-4">
         <Search size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#5A6472]" />
-        <input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Find a part by code, name, vehicle…"
-          className="w-full bg-[#FFFFFF] border border-[#DEE3E9] rounded-md pl-10 pr-9 py-3 text-[#1B2430] placeholder-[#5A6472] outline-none focus:border-[#2563EB]"
-        />
-        {query && (
-          <button onClick={() => setQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5A6472]">
-            <X size={16} />
-          </button>
-        )}
+        <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find by code, part name, vehicle…" className="w-full bg-[#FFFFFF] border border-[#DEE3E9] rounded-md pl-10 pr-9 py-3 text-[#1B2430] placeholder-[#5A6472] outline-none focus:border-[#2563EB]" />
+        {query && <button onClick={() => setQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#5A6472]"><X size={16} /></button>}
       </div>
+      {bulkMode && (
+        <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-3 mb-4">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <div className="text-sm font-bold text-[#1B2430]">Bulk description replacement</div>
+            <span className="text-xs text-[#2563EB] font-bold">{selectedItems.length} selected</span>
+          </div>
+          <div className="flex flex-wrap gap-2 mb-3">
+            <button onClick={() => setSelectedCodes(matches.map((i) => i.code))} className="px-3 py-2 rounded-md border border-[#DEE3E9] text-xs font-semibold">Select visible ({matches.length})</button>
+            <button onClick={() => setSelectedCodes([])} className="px-3 py-2 rounded-md border border-[#DEE3E9] text-xs font-semibold">Clear selection</button>
+            <button disabled={!selectedItems.length} onClick={copyOriginals} className="px-3 py-2 rounded-md bg-[#2563EB] text-white text-xs font-bold disabled:opacity-40">Copy original list</button>
+          </div>
+          <div className="text-[11px] text-[#5A6472] mb-2">Tick the parts below, press Copy, edit the descriptions, then paste the whole list back. Keep one line per part and the same order; the stock code at the start of each line may stay (it is used to catch lines that got mixed up).</div>
+          <textarea value={replacementText} onChange={(e) => setReplacementText(e.target.value)} rows={5} placeholder={'Paste revised descriptions here, one per line…'} className="w-full border border-[#DEE3E9] rounded-md p-3 text-sm outline-none focus:border-[#2563EB]" />
+          {(replacementText.trim() || selectedItems.length > 0) && (
+            <div className={`mt-2 text-[11px] font-semibold ${parsed.countOk && !parsed.errors.length ? "text-[#15926A]" : "text-[#8A6400]"}`}>
+              {parsed.pasted} line{parsed.pasted === 1 ? "" : "s"} pasted · {selectedItems.length} part{selectedItems.length === 1 ? "" : "s"} selected
+              {parsed.countOk && !parsed.errors.length && parsed.pasted > 0 && ` · ${parsed.changes.length} will change${parsed.unchanged ? `, ${parsed.unchanged} already the same` : ""}`}
+              {parsed.errors[0] && ` · ${parsed.errors[0]}`}
+            </div>
+          )}
+          {selectedItems.length > 0 && (
+            <div className="mt-3 border border-[#DEE3E9] rounded-md overflow-hidden">
+              <div className="grid grid-cols-[1fr_1fr] bg-[#EEF2F6] text-[10px] uppercase font-bold text-[#5A6472] p-2"><span>Original</span><span>Replacement preview</span></div>
+              {selectedItems.map((it, index) => {
+                const row = parsed.rows[index];
+                const desc = row?.error ? "" : row?.description || "";
+                const same = desc && desc === (it.name || "");
+                return (
+                  <div key={it.code} className="grid grid-cols-[1fr_1fr] gap-2 p-2 border-t border-[#DEE3E9] text-[11px]">
+                    <span className="min-w-0 break-words"><b>{it.code}</b><br />{it.name}</span>
+                    <span className={`min-w-0 break-words ${row?.error ? "text-[#DC3B2E]" : same ? "text-[#5A6472]" : "text-[#2563EB]"}`}>
+                      {row?.error ? "Check this line" : desc ? (same ? "Same as now" : desc) : "Waiting for replacement…"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {bulkMessage && <div className="text-xs mt-3 text-[#5A6472]">{bulkMessage}</div>}
+          <button disabled={bulkBusy || !parsed.ready} onClick={applyBulk} className="w-full mt-3 rounded-md bg-[#15926A] text-white py-3 text-xs font-bold uppercase tracking-wide disabled:opacity-40">{bulkBusy ? "Updating descriptions…" : parsed.ready ? `Update ${parsed.changes.length} description${parsed.changes.length === 1 ? "" : "s"}` : "Paste the edited list to continue"}</button>
+        </div>
+      )}
       <div className="space-y-2">
-        {matches.map((it) => (
-          <button key={it.code} onClick={() => setSelected(it)} className="w-full text-left">
-            <ItemCard item={it} categories={categories} />
-          </button>
+        {matches.map((it) => bulkMode ? (
+          <label key={it.code} className="flex items-center gap-2 w-full text-left cursor-pointer">
+            <input type="checkbox" checked={selectedCodes.includes(it.code)} onChange={(e) => setSelectedCodes((prev) => e.target.checked ? [...prev, it.code] : prev.filter((code) => code !== it.code))} />
+            <span className="flex-1 min-w-0"><ItemCard item={it} categories={categories} /></span>
+          </label>
+        ) : (
+          <button key={it.code} onClick={() => setSelected(it)} className="w-full text-left"><ItemCard item={it} categories={categories} /></button>
         ))}
-        {matches.length === 0 && (
-          <div className="text-[#5A6472] text-sm py-8 text-center">No part matches that search.</div>
-        )}
+        {matches.length === 0 && <div className="text-[#5A6472] text-sm py-8 text-center">No part matches that search.</div>}
+        {bulkMode && matches.length === 1000 && <p className="text-[10px] text-[#5A6472]">Showing the first 1,000 matches. Narrow the search to select a smaller batch.</p>}
       </div>
     </div>
   );
@@ -7912,7 +8023,9 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
      here — and a stale copy would price and cap the sale against a number that
      is no longer true. */
   const selected = useMemo(
-    () => (picked ? items.find((i) => i.code === picked.code) || picked : null),
+    /* A part taken from the main shop keeps its own row: its code is the MAIN shop's
+       and could be the code of a different part on this shelf. */
+    () => (picked ? (picked.fromMain ? picked : items.find((i) => i.code === picked.code) || picked) : null),
     [items, picked]
   );
   const setSelected = setPicked;
@@ -7937,6 +8050,31 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
      every sale would land in Cash and the count would never agree. */
   const [method, setMethod] = useState("Cash");
   const [deduct, setDeduct] = useState(true);        // true = sold from THIS branch (reduce stock)
+  /* A part that is at the main shop. The shops it can be taken from come from the
+     database (supabase/stock_from_main.sql); empty means the option stays hidden. */
+  const [group, setGroup] = useState([]);
+  const [mainOpen, setMainOpen] = useState(false);
+  const [mainQ, setMainQ] = useState("");
+  const [mainRows, setMainRows] = useState([]);
+  const [mainBusy, setMainBusy] = useState(false);
+  const [mainErr, setMainErr] = useState("");
+  useEffect(() => { api.fetchStockGroup().then(setGroup).catch(() => setGroup([])); }, []);
+  const mainShop = group.find((g) => g.isMain) || null;
+  const canUseMain = Boolean(mainShop && mainShop.id !== currentShopId() && group.some((g) => g.id === currentShopId()));
+  useEffect(() => {
+    if (!mainOpen || !canUseMain) return undefined;
+    const q = sellWords(mainQ).join(" ");
+    if (q.length < 2) { setMainRows([]); setMainErr(""); return undefined; }
+    let live = true;
+    setMainBusy(true);
+    const t = setTimeout(() => {
+      api.searchMainStock(q)
+        .then((r) => { if (live) { setMainRows(r); setMainErr(""); } })
+        .catch((e) => { if (live) { setMainRows([]); setMainErr(e.message || String(e)); } })
+        .finally(() => live && setMainBusy(false));
+    }, 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [mainOpen, mainQ, canUseMain]);
   const [sourceBranch, setSourceBranch] = useState("");// where it came from when not deducting
   const [col, setCol] = useState(EMPTY_COLLECTION);   // optional: to be collected, and by whom
   const [soldOn, setSoldOn] = useState("");           // blank = today; otherwise the day it really happened
@@ -7958,9 +8096,20 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
      ends up waiting on a prompt that expired before the queue formed. */
   const [now, setNow] = useState(0);
   const matches = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    /* Counter wording ("sell Toyota Fielder front left headlight") against the
+       live stock list. The ordinary search runs first and is never made stricter;
+       the counter-wording matcher only ADDS parts it would have missed, e.g. a
+       headlight whose side is just "Left". It proposes: the cashier still picks the
+       part and confirms price, quantity and payment. */
+    const words = sellWords(query);
+    const q = words.join(" ");
     if (!q) return [];
-    return items.filter((i) => matchesQuery(i, categories.find((c) => c.key === i.cat), q)).slice(0, 8);
+    return items
+      .filter((i) => {
+        const cat = categories.find((c) => c.key === i.cat);
+        return matchesQuery(i, cat, q) || partFits(i, cat?.label || "", words);
+      })
+      .slice(0, 8);
   }, [items, categories, query]);
 
   // When deducting from this branch we cap at our stock; when the goods come
@@ -7969,7 +8118,7 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
      screen cannot know about them, so without taking them off a second customer
      could be sold the same one-off part. */
   useOfflineQueue(React);
-  const queuedHere = selected ? pendingQty(currentShopId(), selected.code) : 0;
+  const queuedHere = selected && !selected.fromMain ? pendingQty(currentShopId(), selected.code) : 0;
   const avail = selected ? Math.max(0, selected.qty - queuedHere) : 0;
   const cap = deduct ? avail : Infinity;
   const n = selected ? Math.max(1, Math.min(Number(qty) || 1, cap)) : 0;
@@ -8115,8 +8264,12 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
         <ManualSaleForm items={items} categories={categories} user={user} onDone={onChanged} />
       ) : !selected ? (
         <>
-          <Field label="Find the part sold">
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Code, name, or vehicle…" className={inputCls} autoFocus />
+          <div className="mb-3 rounded-lg border border-[#2563EB33] bg-[#2563EB08] p-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#1B2430] mb-1"><Wand2 size={16} className="text-[#2563EB]" /> AI Quick Sale</div>
+            <p className="text-[11px] text-[#5A6472]">Type the part name naturally — for example, “sell Toyota Fielder front left headlight”. The system identifies matching stock items; choose the correct one to review price, quantity and payment before recording the sale.</p>
+          </div>
+          <Field label="What part did the customer buy?">
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. Toyota Fielder front left headlight" className={inputCls} autoFocus />
           </Field>
           <div className="space-y-2">
             {/* A part showing none in stock is still tappable. It may be on the
@@ -8134,6 +8287,30 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
                 )}
               </button>
             ))}
+            {/* The part is at the main shop, not on this shelf. */}
+            {canUseMain && (
+              <div className="rounded-md border border-[#DEE3E9] bg-[#FFFFFF]">
+                <button onClick={() => setMainOpen((v) => !v)} className="w-full text-left px-3 py-2.5 text-sm font-semibold text-[#2563EB] flex items-center gap-2">
+                  <Building2 size={16} /> Not on our shelf? Look in {mainShop.name}
+                </button>
+                {mainOpen && (
+                  <div className="border-t border-[#DEE3E9] p-3 space-y-2">
+                    <input value={mainQ} onChange={(e) => setMainQ(e.target.value)} placeholder="e.g. Fielder front left headlight" className={inputCls} />
+                    {mainBusy && <div className="text-xs text-[#5A6472]">Looking…</div>}
+                    {mainErr && <div className="text-xs text-[#DC3B2E]">{mainErr}</div>}
+                    {!mainBusy && !mainErr && mainQ.trim().length >= 2 && mainRows.length === 0 && (
+                      <div className="text-xs text-[#5A6472]">Nothing in stock at the main shop matches that.</div>
+                    )}
+                    {mainRows.map((it) => (
+                      <button key={it.code} onClick={() => { setDeduct(true); setSourceBranch(""); setSelected({ ...it, fromMain: true }); }} className="w-full text-left">
+                        <ItemCard item={it} categories={categories} />
+                        <div className="text-[11px] font-semibold text-[#2563EB] pl-1 pt-0.5">{it.qty} at {mainShop.name} — tap to sell it from there</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             {/* Not on the system at all: add it and sell it in one step. */}
             <button
               onClick={() => setMode("newpart")}
@@ -8155,6 +8332,15 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
           <div className="mb-4">
             <ItemCard item={selected} categories={categories} />
           </div>
+          {selected.fromMain ? (
+            <div className="mb-4 rounded-md border border-[#2563EB] bg-[#2563EB12] p-3 text-[13px] text-[#1B2430]">
+              <div className="font-bold text-[#2563EB]">From {mainShop?.name || "the main shop"}</div>
+              <div className="mt-0.5 text-[12px] text-[#5A6472]">
+                {selected.qty} there. Confirming moves the pieces here and records the sale at this shop in one step; the
+                main shop’s count goes down and both ledgers show it.
+              </div>
+            </div>
+          ) : (
           <Field label="Where do the goods come from?">
             <div className="flex gap-3">
               {[
@@ -8177,6 +8363,7 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
               })}
             </div>
           </Field>
+          )}
           {!deduct && (
             <Field label="Which branch supplied it? (optional)">
               <input value={sourceBranch} onChange={(e) => setSourceBranch(e.target.value)} placeholder="e.g. Main Shop" className={inputCls} />
@@ -8498,6 +8685,7 @@ export function SellTab({ items, categories, onSell, onSellMany, onAddStock, ini
               onClick={() => {
                 onSell({ code: selected.code, name: selected.name || undefined, qty: n, buyer, phone,
                          paid: payment === "Paid", total, method, deduct, sourceBranch,
+                         fromMain: selected.fromMain ? { code: selected.code } : null,
                          collection: collectionPayload(col),
                          when: soldOn && soldOn !== todayYmd() ? new Date(`${soldOn}T12:00`) : null });
                 reset();
@@ -9717,6 +9905,8 @@ export function ReportsTab({
   const profitBefore = useMemo(() => estimatedProfit(tBefore.revenue), [tBefore.revenue]);
 
   const topSelling = useMemo(() => rpt.topSelling(sales, items), [sales, items]);
+  const weeklySales = useMemo(() => rpt.weeklyBuckets(sales, period), [sales, period]);
+  const topVehicles = useMemo(() => rpt.topVehicles(sales, items), [sales, items]);
   const sections = useMemo(() => rpt.bySection(sales, categories), [sales, categories]);
   const grain = rpt.trendGrain(period);
   const trendPoints = useMemo(() => rpt.trend(sales, period, grain), [sales, period, grain]);
@@ -10125,6 +10315,56 @@ export function ReportsTab({
           )}
         </div>
       )}
+
+      {(range === "month" || range === "lastMonth") && weeklySales.length > 0 && (
+        <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-4 mb-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
+            <div className="text-sm font-bold uppercase tracking-wide">Weekly sales comparison</div>
+            <span className="text-[11px] text-[#5A6472]">Monday–Sunday · live from the sales register</span>
+          </div>
+          <div className="space-y-3">
+            {weeklySales.map((w) => {
+              const max = Math.max(1, ...weeklySales.map((x) => x.revenue));
+              const bestWeek = w.revenue > 0 && w.revenue === Math.max(...weeklySales.map((x) => x.revenue));
+              return (
+                <div key={w.key}>
+                  <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                    <div className="min-w-0">
+                      <span className="font-bold text-[#1B2430]">{w.label}</span>
+                      <span className="text-[#5A6472] ml-2">{w.dateLabel}</span>
+                      {bestWeek && <span className="ml-2 text-[#15926A] font-bold">Highest</span>}
+                    </div>
+                    <span className="font-bold tabular-nums shrink-0">KES {w.revenue.toLocaleString()}</span>
+                  </div>
+                  <div className="h-3 rounded bg-[#EEF2F6] overflow-hidden">
+                    <div className={`h-full rounded ${bestWeek ? "bg-[#15926A]" : "bg-[#2563EB]"}`} style={{ width: `${(w.revenue / max) * 100}%` }} />
+                  </div>
+                  <div className="text-[10px] text-[#5A6472] mt-1">{w.units} pieces · {w.count} sale records</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Vehicle demand: structured vehicle fields first, sale-name fallback second. */}
+      <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-4 mb-4">
+        <div className="text-sm font-bold uppercase tracking-wide mb-3">Most-sold vehicle models</div>
+        {topVehicles.length === 0 ? (
+          <p className="text-xs text-[#5A6472]">Vehicle model details are not available on these sales yet. Add the vehicle make and model to inventory records to improve this report.</p>
+        ) : (
+          <div className="space-y-2">
+            {topVehicles.map((v, index) => (
+              <div key={v.label} className="flex items-center gap-2 text-xs">
+                <span className="w-5 text-[#5A6472] font-bold">{index + 1}.</span>
+                <span className="flex-1 min-w-0 font-semibold text-[#1B2430] truncate">{v.label}</span>
+                <span className="text-[#5A6472] shrink-0">{v.units} pcs</span>
+                <span className="font-bold tabular-nums shrink-0">KES {v.revenue.toLocaleString()}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* The individual sales behind those totals. */}
       <div className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-4 mb-4">
@@ -10768,78 +11008,10 @@ export function StaffFeedTab({
   onGo,
 }) {
   const [pane, setPane] = useState("team"); // team | ask
-  const [messages, setMessages] = useState(null); // null = loading
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const [err, setErr] = useState("");
-  const endRef = React.useRef(null);
-  const scrollerRef = React.useRef(null);
-
-  const load = async () => {
-    try { setMessages(await api.fetchMessages()); setErr(""); }
-    catch (e) { setErr(e.message || "Couldn't load the feed. Did you run supabase/chat.sql?"); setMessages([]); }
-  };
-
-  useEffect(() => {
-    load();
-    const ch = api.subscribeMessages ? api.subscribeMessages(load) : null;
-    return () => { if (ch) ch(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Keep the newest message in view as the feed grows.
-  useEffect(() => {
-    if (endRef.current) endRef.current.scrollIntoView({ block: "end" });
-  }, [messages]);
-
-  const send = async () => {
-    const body = text.trim();
-    if (!body || sending) return;
-    setSending(true); setErr("");
-    try {
-      await api.sendMessage({ userId, author: user, body });
-      setText("");
-      // Realtime will bring it in; reload as a fallback in case it's slow.
-      load();
-    } catch (e) { setErr(e.message || "Couldn't send. Try again."); }
-    finally { setSending(false); }
-  };
-
-  const remove = async (id) => {
-    const ok = await askConfirm({
-      title: "Delete this message?",
-      message: "It is removed for everyone and can't be brought back.",
-      confirmLabel: "Delete",
-      danger: true,
-    });
-    if (!ok) return;
-    try { await api.deleteMessage(id); load(); }
-    catch (e) { setErr(e.message || "Couldn't delete."); }
-  };
-
-  const onKey = (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
-  };
-
-  // Colour each author's avatar/name consistently from their name.
-  const hue = (name) => {
-    let h = 0;
-    for (const c of String(name || "")) h = (h * 31 + c.charCodeAt(0)) % 360;
-    return h;
-  };
-  const dayLabel = (ts) => {
-    const d = new Date(ts);
-    const today = new Date();
-    const same = d.toDateString() === today.toDateString();
-    return same ? "Today" : d.toLocaleDateString("en-KE", { day: "2-digit", month: "short", year: "numeric" });
-  };
-  const clock = (ts) =>
-    new Date(ts).toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit" });
-
   return (
     <div className="bp-fade-up flex flex-col" style={{ height: "calc(100vh - 8.5rem)" }}>
       <SectionTitle
-        eyebrow={screen?.eyebrow || "Everyone, at both shops"}
+        eyebrow={screen?.eyebrow || "Everyone, across all shops"}
         title={screen?.name || "Staff Feed"}
       />
 
@@ -10865,27 +11037,6 @@ export function StaffFeedTab({
         ))}
       </div>
 
-      {/* One room, said plainly. Staff at BOTH shops read everything typed here,
-          and the moment to know that is before typing rather than after. */}
-      {pane === "team" && (
-        <div className="flex items-start gap-2 bg-[#EEF2F6] border border-[#DEE3E9] rounded-md px-3 py-2 text-[11px] text-[#5A6472] mb-3 shrink-0">
-          <Users size={13} className="mt-0.5 shrink-0 text-[#2563EB]" />
-          <span>
-            This is one room for <span className="font-semibold text-[#1B2430]">both shops</span>.
-            Everyone at {SHOP_INFO.branch.name} and at the other shop reads what you send.
-          </span>
-        </div>
-      )}
-
-      {/* The feed's own error, which has nothing to do with the assistant — it
-          would read as the assistant being broken if it stayed on screen while
-          the other pane was open. */}
-      {err && pane === "team" && (
-        <div className="bg-[#FBEAE8] border border-[#DC3B2E] text-[#DC3B2E] rounded-md p-3 text-sm mb-3 flex items-start gap-2">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0" /> {err}
-        </div>
-      )}
-
       {pane === "ask" ? (
         <CommandBox
           fill
@@ -10901,100 +11052,7 @@ export function StaffFeedTab({
           onGo={onGo}
         />
       ) : (
-      <>
-      <div
-        ref={scrollerRef}
-        className="flex-1 overflow-y-auto bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg p-3 space-y-3"
-      >
-        {messages === null ? (
-          <div className="text-[#5A6472] text-sm">Loading feed…</div>
-        ) : messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center text-[#5A6472] px-6">
-            <MessageCircle size={30} className="text-[#2563EB] mb-2" />
-            <div className="font-semibold text-[#1B2430]">No messages yet</div>
-            <div className="text-xs mt-1">Say hello, ask a price, or ask the other shop whether they have a part.</div>
-          </div>
-        ) : (
-          messages.map((m, i) => {
-            const mine = m.userId === userId;
-            const showDay = i === 0 || dayLabel(m.ts) !== dayLabel(messages[i - 1].ts);
-            /* Named apart from the canDelete prop above, which is the shop's
-               permission to take a PART off the stock list. This one is only
-               about binning a line of chat. */
-            const mayBin = mine || admin;
-            return (
-              <div key={m.id}>
-                {showDay && (
-                  <div className="text-center my-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-[#5A6472] bg-[#EEF2F6] rounded-full px-2.5 py-1">
-                      {dayLabel(m.ts)}
-                    </span>
-                  </div>
-                )}
-                <div className={`flex items-start gap-2 group ${mine ? "flex-row-reverse" : ""}`}>
-                  <div
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
-                    style={{ backgroundColor: `hsl(${hue(m.author)} 55% 45%)` }}
-                    title={m.author}
-                  >
-                    {(m.author || "?").charAt(0).toUpperCase()}
-                  </div>
-                  <div className={`max-w-[78%] ${mine ? "items-end text-right" : ""} flex flex-col`}>
-                    <div className={`text-[11px] text-[#5A6472] mb-0.5 ${mine ? "text-right" : ""}`}>
-                      <span className="font-semibold text-[#1B2430]">{mine ? "You" : m.author}</span>
-                      {m.shopName && m.shopName !== SHOP_INFO.branch.name && (
-                        <>
-                          <span className="mx-1">·</span>
-                          <span className="font-semibold text-[#2563EB]">{m.shopName}</span>
-                        </>
-                      )}
-                      <span className="mx-1">·</span>{clock(m.ts)}
-                    </div>
-                    <div
-                      className={`inline-block rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
-                        mine
-                          ? "bg-[#2563EB] text-white rounded-tr-sm"
-                          : "bg-[#EEF2F6] text-[#1B2430] rounded-tl-sm"
-                      }`}
-                    >
-                      {m.body}
-                    </div>
-                  </div>
-                  {mayBin && (
-                    <button
-                      onClick={() => remove(m.id)}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity text-[#5A6472] hover:text-[#DC3B2E] mt-1 shrink-0"
-                      title="Delete message"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
-        <div ref={endRef} />
-      </div>
-
-      <div className="mt-3 flex items-end gap-2">
-        <textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKey}
-          rows={1}
-          placeholder="Message both shops…  (Enter to send)"
-          className="flex-1 resize-none bg-[#FFFFFF] border border-[#DEE3E9] rounded-lg px-3 py-2.5 text-sm outline-none focus:border-[#2563EB] max-h-32"
-        />
-        <button
-          onClick={send}
-          disabled={sending || !text.trim()}
-          className="flex items-center gap-1.5 bg-[#2563EB] text-white font-semibold rounded-lg px-4 py-2.5 text-sm disabled:opacity-50 shrink-0"
-        >
-          <Send size={16} /> {sending ? "…" : "Send"}
-        </button>
-      </div>
-      </>
+        <WorkChat userId={userId} user={user} admin={admin} />
       )}
     </div>
   );
@@ -13308,6 +13366,9 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   const [docType, setDocType] = useState("Receipt"); // "Receipt" | "Invoice" | "Delivery Note"
   // Who the customer is — walk-in, referred by someone, or a commission job.
   const [customerType, setCustomerType] = useState("Walk-in"); // "Walk-in" | "Referred" | "Commission"
+  /* Optional delivery charge and collection acknowledgement. Never required, and
+     never part of the item total — see src/lib/receiptCollection.js. */
+  const [collection, setCollection] = useState(emptyCollection);
 
   useEffect(() => {
     if (!showPast) return;
@@ -13469,9 +13530,17 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     grand = afterDisc + vat;
   }
   const subtotal = gross;                             // pre-discount, kept for storage
+  /* A delivery note carries no money, so a charge typed before switching to one
+     is ignored rather than printed. */
+  const col = docType === "Delivery Note" ? { ...collection, deliveryFee: "", deliveryFeePayer: "" } : collection;
+  /* What the customer owes for delivery, on top of the items. Kept out of `grand`
+     so the saved receipt total (which sales reports and the Z-report read) stays
+     the price of the goods. */
+  const deliveryDue = customerDeliveryCharge(col);
+  const payable = grand + deliveryDue;
   const paidNum = Number(paid) || 0;
-  const change = paidNum > grand ? paidNum - grand : 0;
-  const balance = grand > paidNum ? grand - paidNum : 0;
+  const change = paidNum > payable ? paidNum - payable : 0;
+  const balance = payable > paidNum ? payable - paidNum : 0;
 
   // The system decides the payment stamp — staff don't type it.
   //  balance owing        -> ON CREDIT
@@ -13487,7 +13556,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
      back the moment a figure is edited. Two receipts under two numbers for one
      payment is the mistake this stops, and the banner below used to stop it by
      accident: it said the form had been emptied, which it had not. */
-  const sig = JSON.stringify([customer, phone, discount, paid, method, docType, customerType, filledLines]);
+  const sig = JSON.stringify([customer, phone, discount, paid, method, docType, customerType, filledLines, col]);
   const alreadySaved = Boolean(savedNumber) && sig === savedSig;
 
   /* Emptying the form is something a person does, not something that happens to
@@ -13501,6 +13570,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     setCustomer(""); setPhone(""); setDiscount(""); setPaid(""); setMethod("Cash"); setPayRef("");
     setLines([{ desc: "", qty: "1", price: "" }]);
     setDocType("Receipt"); setCustomerType("Walk-in");
+    setCollection(emptyCollection());
     setSavedNumber(""); setSavedSig("");
     /* The source goes with the figures. A blank form that still remembers it came
        from QT-2026-0014 would stamp that quote Converted against a receipt for
@@ -13511,6 +13581,13 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
 
   const saveReceipt = async () => {
     if (filledLines.length === 0 || saving || alreadySaved) return;
+    /* Only a "Signed" status with no signature can stop a save, because that would
+       print a claim that is not true. Declined / pending / not requested never do. */
+    const collectionProblem = validateCollection(col);
+    if (collectionProblem) {
+      showError({ title: "Check the collection details", message: collectionProblem });
+      return;
+    }
     setSaving(true);
     try {
       const rc = await api.saveReceipt(
@@ -13520,6 +13597,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
           vat: vatOn ? Math.round(vat) : 0, vatRate: vatOn ? vatRate : 0,
           kraPin: vatOn ? SHOP_INFO.branch.kraPin : "",
           docType, stamp, customerType,
+          ...toReceiptFields(col),
           /* Where this came from, on the row. See supabase/receipt_sources.sql. */
           fromQuote: source.fromQuote?.number || "",
           fromSales: source.fromSales || [],
@@ -13551,7 +13629,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
          receipted, and offering it again is the fault this guards against. */
       setRecentSales(null);
     } catch (e) {
-      showError({ title: "Couldn't save the receipt", message: e.message || String(e), hint: "ask whoever runs the database to run supabase/receipts.sql." });
+      showError({ title: "Couldn't save the receipt", message: e.message || String(e), hint: "ask whoever runs the database to run supabase/receipts.sql and supabase/receipt_collection.sql." });
     } finally {
       setSaving(false);
     }
@@ -13594,7 +13672,8 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
         ${disc ? `<tr><td>Discount</td><td class="r">- ${money(disc)}</td></tr>` : ""}
         ${vatOn ? `<tr><td>${vatMode === "exclusive" ? "Amount (excl. VAT)" : "Taxable (excl. VAT)"}</td><td class="r">${money(netAmount)}</td></tr>
         <tr><td>VAT ${vatPct}%</td><td class="r">${money(vat)}</td></tr>` : ""}
-        <tr class="grand"><td>Total${vatOn ? " (incl. VAT)" : ""}</td><td class="r">${money(grand)}</td></tr>`;
+        <tr class="grand"><td>Total${vatOn ? " (incl. VAT)" : ""}</td><td class="r">${money(grand)}</td></tr>
+        ${deliveryRowsHtml(col, grand, money, escapeHtml)}`;
     const payRows = isDelivery
       ? ""
       : `<table class="pay">
@@ -13659,6 +13738,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   @media print { body { padding:0; } .wrap { max-width:none; } }
   ${docCss(shopAccent())}
   ${RECEIPT_FORMATS[format] || ""}
+  ${COLLECTION_CSS}
   .freestamp { width:max-content; max-width:90%; margin:24px 0 0 auto; padding:8px 18px; border:4px double #B91C1C; color:#B91C1C; font-weight:800; font-size:20px; text-transform:uppercase; transform:rotate(-8deg); }
 </style></head>
 <body><div class="wrap">
@@ -13694,6 +13774,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     <td><table class="sums">${totalsRows}</table></td>
   </tr></tbody></table>
 
+  ${collectionHtml(col, { receiptNumber: number, escape: escapeHtml })}
   ${isDelivery ? `<div class="note">Received the above goods in good order.</div>` : SHOP_INFO.terms ? `<div class="note">${escapeHtml(SHOP_INFO.terms)}</div>` : ""}
   ${isDelivery ? `<table class="sign"><tr>
     <td><div class="line"></div>Issued by: ${escapeHtml(user || "Staff")}</td>
@@ -13732,6 +13813,9 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
         (disc ? `\nDiscount: -KES ${disc.toLocaleString()}` : "") +
         (vatOn ? `\nVAT ${Math.round(vatRate * 100)}%${vatMode === "exclusive" ? " (added)" : " (incl.)"}: KES ${Math.round(vat).toLocaleString()}` : "") +
         `\n*Total${vatOn ? " (incl. VAT)" : ""}: KES ${Math.round(grand).toLocaleString()}*` +
+        (feeAmount(col) ? (col.deliveryFeePayer === "customer"
+          ? `\nDelivery charge: KES ${feeAmount(col).toLocaleString()}\n*Amount payable: KES ${Math.round(payable).toLocaleString()}*`
+          : `\nDelivery charge (${col.deliveryFeePayer === "shop" ? "paid by the shop" : "shared with the shop"}, not added): KES ${feeAmount(col).toLocaleString()}`) : "") +
         `\nPaid (${method}): KES ${paidNum.toLocaleString()}` +
         (change ? `\nChange: KES ${change.toLocaleString()}` : "") +
         (balance ? `\nBalance due: KES ${balance.toLocaleString()}` : "") +
@@ -14282,6 +14366,18 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
           <span className="font-bold uppercase tracking-wide text-sm">Total{vatOn ? " (incl. VAT)" : ""}</span>
           <span className="text-[#2563EB] font-extrabold text-xl tabular-nums">KES {Math.round(grand).toLocaleString()}</span>
         </div>
+        {deliveryDue > 0 && (
+          <>
+            <div className="flex items-center justify-between text-sm">
+              <span className="text-[#5A6472]">Delivery charge (separate)</span>
+              <span className="tabular-nums">KES {deliveryDue.toLocaleString()}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="font-bold uppercase tracking-wide text-sm">Amount payable</span>
+              <span className="text-[#2563EB] font-extrabold text-lg tabular-nums">KES {Math.round(payable).toLocaleString()}</span>
+            </div>
+          </>
+        )}
         {docType !== "Delivery Note" && (
           <div className="flex items-center justify-between pt-1">
             <span className="text-[11px] text-[#5A6472] uppercase tracking-wide">Status (auto)</span>
@@ -14333,6 +14429,8 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
           <span className="tabular-nums">KES {(change > 0 ? change : balance).toLocaleString()}</span>
         </div>
       )}
+
+      <CollectionPanel value={collection} onChange={setCollection} isDelivery={docType === "Delivery Note"} />
 
       <button
         onClick={saveReceipt}
@@ -14438,6 +14536,16 @@ function PastReceipts({ past, user }) {
               {r.docType && r.docType !== "Receipt" && (
                 <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#2563EB22] text-[#2563EB]">
                   {r.docType}
+                </span>
+              )}
+              {r.collectionStatus && r.collectionStatus !== "not_requested" && (
+                <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#5A647222] text-[#5A6472]">
+                  {r.collectionStatus === "signed" ? "Signed" : r.collectionStatus === "declined" ? "Declined to sign" : "Signature pending"}
+                </span>
+              )}
+              {r.deliveryFee > 0 && (
+                <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-[#2563EB22] text-[#2563EB]">
+                  Delivery {r.deliveryFee.toLocaleString()}
                 </span>
               )}
               {r.stamp && (
@@ -14990,6 +15098,48 @@ export function TransfersTab({ items, user, admin }) {
   const [setup, setSetup] = useState(null);
   const [lastErr, setLastErr] = useState(null);
   const [form, setForm] = useState({ direction: "out", otherBranch: "", code: "", item: "", qty: "1", note: "" });
+  /* Moving stock for real, as opposed to noting that it moved. The shops it can go to
+     come from the database (supabase/stock_from_main.sql); an empty list means that file
+     has not been run or this account is not in the main shop's group, and the move
+     button simply does not appear. */
+  const [group, setGroup] = useState([]);
+  const [moving, setMoving] = useState(false);
+  const [mv, setMv] = useState({ toShop: "", code: "", qty: "1", when: todayYmd(), note: "" });
+  const [partQ, setPartQ] = useState("");
+  const [mvBusy, setMvBusy] = useState(false);
+  const [mvMsg, setMvMsg] = useState("");
+  useEffect(() => { api.fetchStockGroup().then(setGroup).catch(() => setGroup([])); }, []);
+  const here = group.find((g) => g.id === currentShopId());
+  const canMove = Boolean(here?.canMoveOut);
+  const dests = group.filter((g) => g.id !== here?.id);
+  const mvPart = items.find((i) => i.code === mv.code) || null;
+  const mvResults = useMemo(() => {
+    const w = partQ.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!w.length || mvPart) return [];
+    return items.filter((i) => {
+      const hay = [i.code, i.name, i.brand, i.model, i.series, i.side, i.variant, i.color].join(" ").toLowerCase();
+      return (i.qty || 0) > 0 && w.every((x) => hay.includes(x));
+    }).slice(0, 8);
+  }, [items, partQ, mvPart]);
+  const mvQty = Math.floor(Number(mv.qty) || 0);
+  const mvOk = Boolean(mvPart && mv.toShop && mvQty >= 1 && mvQty <= (mvPart?.qty || 0));
+
+  const doMove = async () => {
+    if (!mvOk || mvBusy) return;
+    setMvBusy(true); setMvMsg("");
+    try {
+      const r = await api.transferStock({
+        fromShop: here.id, toShop: mv.toShop, code: mvPart.code, qty: mvQty, note: mv.note,
+        when: mv.when && mv.when !== todayYmd() ? new Date(`${mv.when}T12:00`) : null,
+      }, user);
+      setMvMsg(`Moved ${mvQty} × ${r.item} to ${r.toName}. ${r.fromLeft} left here.`);
+      setMv({ toShop: mv.toShop, code: "", qty: "1", when: todayYmd(), note: "" });
+      setPartQ("");
+      load();
+    } catch (e) {
+      showError({ title: "Couldn't move the stock", message: e.message || String(e) });
+    } finally { setMvBusy(false); }
+  };
 
   const load = () =>
     api.fetchTransfers()
@@ -15039,15 +15189,25 @@ export function TransfersTab({ items, user, admin }) {
   return (
     <div className="bp-fade-up">
       <SectionTitle
-        eyebrow="Stock moved between branches (record only)"
+        eyebrow={canMove ? "Stock moved between shops, with dates" : "Stock moved between branches (record only)"}
         title="Branch Transfers"
         right={
-          <button
-            onClick={() => setAdding((v) => !v)}
-            className="text-[#2563EB] text-xs font-semibold border border-[#DEE3E9] rounded-md px-3 py-1.5 hover:bg-[#EEF2F6] flex items-center gap-1.5"
-          >
-            <Plus size={13} /> {adding ? "Close" : "Record transfer"}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            {canMove && (
+              <button
+                onClick={() => { setMoving((v) => !v); setAdding(false); setMvMsg(""); }}
+                className="bg-[#2563EB] text-white text-xs font-semibold rounded-md px-3 py-1.5 flex items-center gap-1.5"
+              >
+                <ArrowRightLeft size={13} /> {moving ? "Close" : "Move stock"}
+              </button>
+            )}
+            <button
+              onClick={() => { setAdding((v) => !v); setMoving(false); }}
+              className="text-[#2563EB] text-xs font-semibold border border-[#DEE3E9] rounded-md px-3 py-1.5 hover:bg-[#EEF2F6] flex items-center gap-1.5"
+            >
+              <Plus size={13} /> {adding ? "Close" : "Record transfer"}
+            </button>
+          </div>
         }
       />
 
@@ -15060,8 +15220,71 @@ export function TransfersTab({ items, user, admin }) {
       <>
       <div className="bg-[#FFF7E6] border border-[#E0A400] text-[#8A6400] rounded-md p-3 mb-4 text-xs flex items-start gap-2">
         <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-        This is a record only — it does <b className="mx-1">not</b> change your stock counts. Use “Sell” or “Add Stock” to adjust quantities.
+        {canMove ? (
+          <span>“Record transfer” is a note only — it does <b>not</b> change your stock counts. To move pieces from this shelf to another shop’s, use <b>Move stock</b>.</span>
+        ) : (
+          <span>This is a record only — it does <b className="mx-1">not</b> change your stock counts. Use “Sell” or “Add Stock” to adjust quantities.</span>
+        )}
       </div>
+
+      {mvMsg && (
+        <div className="bg-[#E6F6EF] border border-[#15926A] text-[#15926A] rounded-md p-3 mb-4 text-xs font-semibold flex items-start gap-2">
+          <CheckCircle2 size={14} className="mt-0.5 shrink-0" /> {mvMsg}
+        </div>
+      )}
+
+      {moving && canMove && (
+        <div className="bg-[#FFFFFF] border border-[#2563EB] rounded-lg p-4 mb-4 space-y-3">
+          <div className="text-sm font-bold text-[#1B2430]">Move stock from {here.name}</div>
+          <Field label="Which part?">
+            {mvPart ? (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-[#DEE3E9] bg-[#EEF2F6] px-3 py-2 text-sm">
+                <span className="min-w-0 truncate"><b>{mvPart.name || `${mvPart.brand} ${mvPart.model}`}</b> <span className="text-[#5A6472]">· {mvPart.code} · {mvPart.qty} here</span></span>
+                <button onClick={() => { setMv({ ...mv, code: "" }); setPartQ(""); }} className="shrink-0 text-xs font-bold text-[#2563EB]">Change</button>
+              </div>
+            ) : (
+              <>
+                <input value={partQ} onChange={(e) => setPartQ(e.target.value)} placeholder="Type the part, e.g. Fielder headlight" className={inputCls} />
+                {mvResults.map((i) => (
+                  <button key={i.code} onClick={() => setMv({ ...mv, code: i.code, qty: "1" })} className="mt-1 w-full rounded-md border border-[#DEE3E9] px-3 py-2 text-left text-sm">
+                    <b>{i.name || `${i.brand} ${i.model}`}</b> <span className="text-[#5A6472]">· {i.code} · {i.qty} in stock</span>
+                  </button>
+                ))}
+                {partQ.trim() && mvResults.length === 0 && <div className="mt-1 text-xs text-[#5A6472]">Nothing in stock here matches that.</div>}
+              </>
+            )}
+          </Field>
+          <Field label="Move it to which shop?">
+            <select value={mv.toShop} onChange={(e) => setMv({ ...mv, toShop: e.target.value })} className={inputCls}>
+              <option value="">Choose a shop…</option>
+              {dests.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
+          </Field>
+          <div className="flex gap-3">
+            <div className="w-28">
+              <Field label={mvPart ? `Quantity (max ${mvPart.qty})` : "Quantity"}>
+                <input type="number" min="1" max={mvPart?.qty || undefined} value={mv.qty} onChange={(e) => setMv({ ...mv, qty: e.target.value })} className={inputCls + " text-center"} />
+              </Field>
+            </div>
+            <div className="flex-1">
+              <Field label="Date it moved">
+                <input type="date" max={todayYmd()} value={mv.when} onChange={(e) => setMv({ ...mv, when: e.target.value })} className={inputCls} />
+              </Field>
+            </div>
+          </div>
+          <Field label="Note (optional)">
+            <input value={mv.note} onChange={(e) => setMv({ ...mv, note: e.target.value })} placeholder="e.g. restocking City Beans" className={inputCls} />
+          </Field>
+          {mvPart && mv.toShop && mvQty >= 1 && (
+            <p className="text-[12px] text-[#5A6472]">
+              {mvQty} × {mvPart.name || mvPart.code} leaves {here.name} ({mvPart.qty} → {Math.max(0, mvPart.qty - mvQty)}) and is added to {dests.find((g) => g.id === mv.toShop)?.name}, dated {mv.when}. Both shops’ ledgers record it.
+            </p>
+          )}
+          <button onClick={doMove} disabled={!mvOk || mvBusy} className="w-full bg-[#2563EB] text-white font-bold uppercase tracking-wide rounded-md py-2.5 text-sm disabled:opacity-50">
+            {mvBusy ? "Moving…" : "Move stock"}
+          </button>
+        </div>
+      )}
 
       {err && (
         <div className="bg-[#FBEAE8] border border-[#DC3B2E] text-[#DC3B2E] rounded-md p-3 mb-4 text-xs flex items-start gap-2">
@@ -15136,8 +15359,13 @@ export function TransfersTab({ items, user, admin }) {
             return (
               <div key={t.id} className="bg-[#FFFFFF] border border-[#DEE3E9] rounded-md p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded ${out ? "bg-[#DC3B2E22] text-[#DC3B2E]" : "bg-[#15926A22] text-[#15926A]"}`}>
-                    {out ? "Taken out" : "Received"}
+                  <span className="flex items-center gap-1.5">
+                    <span className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded ${out ? "bg-[#DC3B2E22] text-[#DC3B2E]" : "bg-[#15926A22] text-[#15926A]"}`}>
+                      {out ? "Taken out" : "Received"}
+                    </span>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${t.moved ? "bg-[#2563EB22] text-[#2563EB]" : "bg-[#6B748022] text-[#5A6472]"}`}>
+                      {t.moved ? "Stock moved" : "Record only"}
+                    </span>
                   </span>
                   <span className="font-bold tabular-nums text-[#1B2430]">Qty {t.qty}</span>
                 </div>
@@ -15148,7 +15376,10 @@ export function TransfersTab({ items, user, admin }) {
                   </span>
                   <span className="flex items-center gap-2">
                     {fmtDateTime(t.ts)}
-                    <button onClick={() => remove(t.id)} className="text-[#5A6472] hover:text-[#DC3B2E]" title="Delete record"><Trash2 size={13} /></button>
+                    {/* A move changed two shelves. Deleting the line would leave both counts
+                        changed and nothing to explain why, so it can only be undone by moving
+                        the pieces back. */}
+                    {!t.moved && <button onClick={() => remove(t.id)} className="text-[#5A6472] hover:text-[#DC3B2E]" title="Delete record"><Trash2 size={13} /></button>}
                   </span>
                 </div>
               </div>
@@ -15183,6 +15414,11 @@ export function RequestsTab({ items = [], user, admin }) {
   const [car, setCar] = useState("");
   const [phone, setPhone] = useState("");
   const [note, setNote] = useState("");
+  /* The tap-instead-of-type choices (see src/lib/requestPicks.js). Several can be
+     ticked and each becomes its own request line. */
+  const [chosen, setChosen] = useState([]);
+  const [otherOn, setOtherOn] = useState(false);
+  const [otherText, setOtherText] = useState("");
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState("");
   const [days, setDays] = useState(30);
@@ -15205,9 +15441,28 @@ export function RequestsTab({ items = [], user, admin }) {
     return api.subscribeCustomerRequests(load);
   }, []);
 
-  const matches = useMemo(() => matchStock(text, items), [text, items]);
+  const requestSelector = useMemo(() => requestPickFor(text), [text]);
+  /* A different part word means a different set of choices: whatever was ticked for
+     the old one must not follow the person onto the new one and be saved with it. */
+  useEffect(() => { setChosen([]); setOtherOn(false); setOtherText(""); }, [requestSelector?.key]);
+
+  /* What will actually be recorded, and the shelf checked against THAT — not against
+     the half-typed words before a side was chosen. "Rear bumper" is a different
+     question from "bumper". */
+  const lines = useMemo(
+    () => buildRequestLines(text, requestSelector, chosen, otherOn, otherText),
+    [text, requestSelector, chosen, otherOn, otherText]
+  );
+  const checks = useMemo(
+    () => lines.map((l) => {
+      const m = matchStock(l, items);
+      return { text: l, matches: m, inStock: m.some((x) => Number(x.qty || 0) > 0) };
+    }),
+    [lines, items]
+  );
+  const matches = checks[0]?.matches || [];
   const stockNote = stockLine(matches);
-  const inStock = matches.some((m) => Number(m.qty || 0) > 0);
+  const inStock = checks.length > 0 && checks.every((c) => c.inStock);
 
   // Until staff choose, the outcome follows what the shelf says.
   useEffect(() => {
@@ -15251,9 +15506,22 @@ export function RequestsTab({ items = [], user, admin }) {
   };
 
   const save = async () => {
-    if (!text.trim()) return;
-    const ok = await record({ text, outcome, car, phone, note });
-    if (ok) { setText(""); setCar(""); setPhone(""); setNote(""); setTouched(false); setMore(false); }
+    if (!text.trim() || !lines.length) return;
+    if (otherOn && !otherText.trim() && requestSelector) {
+      showError({ title: "Say which one", message: "You chose Other — type what the customer asked for in the box, or untick Other." });
+      return;
+    }
+    /* One line per thing asked for. If staff picked an outcome themselves it applies
+       to every line; otherwise each line gets what ITS shelf says. */
+    let ok = true;
+    for (const c of checks) {
+      ok = await record({ text: c.text, outcome: touched ? outcome : c.inStock ? "sold" : "none", car, phone, note });
+      if (!ok) break;
+    }
+    if (ok) {
+      setText(""); setCar(""); setPhone(""); setNote(""); setChosen([]); setOtherOn(false); setOtherText("");
+      setTouched(false); setMore(false);
+    }
   };
 
   // "Asked again" for something already on the board: one tap, no typing.
@@ -15312,7 +15580,54 @@ export function RequestsTab({ items = [], user, admin }) {
           </datalist>
         </Field>
 
-        {text.trim() && (
+        {requestSelector && text.trim() && (
+          <div className="rounded-md border border-[#DEE3E9] p-3 space-y-2">
+            <div className="text-xs font-bold text-[#1B2430]">{requestSelector.title} — tap instead of typing</div>
+            <div className="flex flex-wrap gap-2">
+              {[
+                ...requestSelector.options.map((o) => ({ key: o, label: o })),
+                ...(requestSelector.both ? [{ key: "__both__", label: requestSelector.bothLabel || "Both" }] : []),
+              ].map((o) => {
+                const on = o.key === "__both__"
+                  ? requestSelector.both.every((l) => chosen.includes(l))
+                  : chosen.includes(o.key);
+                return (
+                  <button key={o.key} type="button"
+                    onClick={() => setChosen((c) => toggleChoice(requestSelector, c, o.key))}
+                    className={`rounded-full px-3 py-2 text-xs font-semibold border ${on ? "bg-[#2563EB] text-white border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+                    {o.label}
+                  </button>
+                );
+              })}
+              <button type="button" onClick={() => setOtherOn((v) => !v)}
+                className={`rounded-full px-3 py-2 text-xs font-semibold border ${otherOn ? "bg-[#2563EB] text-white border-[#2563EB]" : "border-[#DEE3E9] text-[#5A6472]"}`}>
+                Other…
+              </button>
+            </div>
+            {otherOn && (
+              <input value={otherText} onChange={(e) => setOtherText(e.target.value)}
+                placeholder="Type what they asked for, e.g. Transmission filter" className={inputCls} />
+            )}
+            {lines.length > 1 && (
+              <div className="text-[11px] text-[#5A6472]">
+                This records {lines.length} requests: {lines.join(" · ")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {text.trim() && checks.length > 1 && (
+          <div className="space-y-1">
+            {checks.map((c) => (
+              <div key={c.text} className={`text-xs rounded-md px-3 py-2 border ${
+                c.inStock ? "bg-[#E8F6F0] border-[#15926A] text-[#15926A]" : "bg-[#FFF7E6] border-[#E0A400] text-[#8A6400]"
+              }`}>
+                <b>{c.text}</b> · {c.matches.length ? stockLine(c.matches) : "Not found in the stock list"}
+              </div>
+            ))}
+          </div>
+        )}
+        {text.trim() && checks.length <= 1 && (
           <div className={`text-xs rounded-md px-3 py-2 border ${
             inStock ? "bg-[#E8F6F0] border-[#15926A] text-[#15926A]" : "bg-[#FFF7E6] border-[#E0A400] text-[#8A6400]"
           }`}>
@@ -15363,7 +15678,7 @@ export function RequestsTab({ items = [], user, admin }) {
           className="w-full bg-[#2563EB] text-white font-bold uppercase tracking-wide rounded-md py-2.5 text-sm disabled:opacity-50 flex items-center justify-center gap-2"
         >
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-          {flash || "Record request"}
+          {flash || (lines.length > 1 ? `Record ${lines.length} requests` : "Record request")}
         </button>
       </div>
 
