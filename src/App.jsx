@@ -51,6 +51,7 @@ import Payroll from "./Payroll.jsx";
 import PartPhotos from "./PartPhotos.jsx";
 import Inbox from "./Inbox.jsx";
 import LocationSwitcher from "./LocationSwitcher.jsx";
+import PushToggle from "./PushToggle.jsx";
 import ShopMark from "./ShopMark.jsx";
 
 // `admin: true` = admin-only screen. `cap: "<key>"` = needs that capability
@@ -1309,6 +1310,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
           <button onClick={() => { setShowWelcome(true); setNavOpen(false); }} className="w-full flex items-center gap-2 px-3 py-2.5 rounded-md text-sm font-medium text-[#5A6472] hover:bg-[#EEF2F6] hover:text-[#2563EB]">
             <HelpCircle size={17} /> Guide
           </button>
+          <PushToggle />
           {/* For the people who work at more than one of these shops. Offered only
               where there is more than one shop to go to (see chooseShop in main.jsx),
               and it does not sign anybody out — the other shop's own sign-in decides

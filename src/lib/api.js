@@ -3157,11 +3157,13 @@ export const payRpc = (fn, args) => mainRpc(fn, args);
 /* ---- PART PHOTOS (supabase/part_photos.sql) ---- */
 export async function searchPartsForPhoto(q) {
   const words = String(q || "").replace(/[^\p{L}\p{N} -]/gu, " ").split(/\s+/).filter(Boolean);
-  let query = shopFrom("inventory").select("id,code,brand,model,name,side").order("code").limit(20);
+  /* The inventory table has no `id` column: a part is (shop_id, code). The photo's file
+     name is built from those two, so two shops with the same code never share a picture. */
+  let query = shopFrom("inventory").select("shop_id,code,brand,model,name,side").order("code").limit(20);
   for (const w of words) query = query.or(["code", "brand", "model", "name"].map((c) => `${c}.ilike.%${w}%`).join(","));
   const { data, error } = await query;
   if (error) throw new Error(error.message);
-  return data || [];
+  return (data || []).map((r) => ({ ...r, id: `${r.shop_id}_${String(r.code).replace(/[^A-Za-z0-9_-]/g, "_")}` }));
 }
 export const partPhotoUrl = (id) => supabase.storage.from("part-photos").getPublicUrl(`${id}.jpg`).data.publicUrl;
 export async function uploadPartPhoto(id, blob) {
