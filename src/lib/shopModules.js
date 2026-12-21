@@ -111,9 +111,12 @@ export function shopHasEveryScreen(slug) {
   return screensFor(slug) === null;
 }
 
-export function screenAllowed(slug, id) {
+/* `full` is for a main-shop admin or manager looking into one of Jaspare's stores:
+   they have every screen there, the same as at the main shop. A store's own staff
+   (no main-shop membership) never get it, so they keep the stock-only list. */
+export function screenAllowed(slug, id, full = false) {
   const list = screensFor(slug);
-  return id === "me" || !list || list.includes(id);
+  return full || id === "me" || !list || list.includes(id);
 }
 
 /* What this shop calls a screen. `fallback` is NAV's own label, so a shop with no skin

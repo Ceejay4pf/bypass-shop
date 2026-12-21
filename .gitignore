@@ -21,3 +21,8 @@ supabase/.temp/
 _msg.txt
 _t*.mjs
 _live.js
+
+*.zip
+*.patch
+tabs-diff.txt
+tore *

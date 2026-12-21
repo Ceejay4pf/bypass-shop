@@ -366,15 +366,25 @@ export function storesOf(list, slug) {
     .sort((a, b) => (a.storeNo || 0) - (b.storeNo || 0));
 }
 
-/* What the picker lists at the top level: stores are reached through their main shop. */
+/* What the picker lists at the top level. Stores live INSIDE their main shop: they are
+   not tiles of their own, they are reached from the switcher once signed in to the
+   main shop. */
 export function topLevelShops(list) {
-  /* The main shop is one ordinary shop now (no hub), so its stores are listed as
-     their own tiles right under it instead of being hidden behind a hub. */
+  return (Array.isArray(list) ? list : []).filter((x) => !x.parentSlug);
+}
+
+/* The family a shop belongs to: { main, stores } for the main shop or for one of its
+   stores, null for every other shop. The switcher inside the app is built from this. */
+export function groupOf(list, slug) {
   const all = Array.isArray(list) ? list : [];
-  const out = [];
-  for (const s of all.filter((x) => !x.parentSlug)) {
-    out.push(s);
-    for (const c of storesOf(all, s.slug)) out.push(c);
-  }
-  return out;
+  const me = all.find((s) => clean(s.slug) === clean(slug));
+  if (!me) return null;
+  const main = me.parentSlug ? all.find((s) => clean(s.slug) === clean(me.parentSlug)) : me;
+  if (!main) return null;
+  const stores = storesOf(all, main.slug);
+  return stores.length ? { main, stores } : null;
+}
+
+export function isStore(shop) {
+  return Boolean(shop && shop.parentSlug);
 }

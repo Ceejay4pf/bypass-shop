@@ -9,7 +9,7 @@ import { DialogHost } from "./lib/dialogs.jsx";
 import { warmPdfTools } from "./DocViewer.jsx";
 import { forgetDoor } from "./lib/publicRoute.js";
 import {
-  KNOWN_SHOPS, resolveRoute, pathFor, mergeShops, findShop, storesOf } from "./lib/shopRoute.js";
+  KNOWN_SHOPS, resolveRoute, pathFor, mergeShops, findShop, storesOf, topLevelShops, groupOf } from "./lib/shopRoute.js";
 import { setShop } from "./lib/shopScope.js";
 import { applyShopSkin } from "./lib/shopSkin.js";
 import { fetchShops } from "./lib/api.js";
@@ -240,7 +240,8 @@ function Root() {
   }
   return (
     <Suspense fallback={<ScreenLoading />}>
-      <App onLeave={toDoor} onChooseShop={chooseShop} shop={route.shop} />
+      <App onLeave={toDoor} onChooseShop={chooseShop} shop={route.shop}
+           group={groupOf(shops, route.slug)} onOpenLocation={(slug) => goto("staff", slug)} />
     </Suspense>
   );
 }
@@ -333,7 +334,7 @@ function NotOnTheSystemYet({ shop, shops, onPick }) {
 function ShopButtons({ shops, onPick }) {
   return (
     <>
-      {shops.map((s) => (
+      {topLevelShops(shops).map((s) => (
         <button
           key={s.slug}
           onClick={() => onPick(s)}

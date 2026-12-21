@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { KNOWN_SHOPS, mergeShops, resolveRoute, storesOf, topLevelShops } from "../src/lib/shopRoute.js";
+import { KNOWN_SHOPS, mergeShops, resolveRoute, storesOf, topLevelShops, groupOf, isStore } from "../src/lib/shopRoute.js";
 
 test("the picker knows the four independent shops, then Jaspare Auto and its two stores", () => {
   assert.deepEqual(
@@ -23,12 +23,25 @@ test("City Beans is Store 1 and Go Down is Store 2, both inside the main shop", 
   assert.deepEqual(stores.map((s) => [s.slug, s.storeNo]), [["jaspare-city-beans", 1], ["jaspare-go-down", 2]]);
 });
 
-test("the picker lists each store right after the main shop", () => {
+test("the picker hides the stores: they live inside Jaspare Auto, not beside it", () => {
   const top = topLevelShops(KNOWN_SHOPS).map((s) => s.slug);
-  const at = top.indexOf("jaspare-main");
-  assert.ok(at >= 0);
-  assert.equal(top[at + 1], "jaspare-city-beans");
-  assert.equal(top[at + 2], "jaspare-go-down");
+  assert.ok(top.includes("jaspare-main"));
+  assert.ok(!top.includes("jaspare-city-beans"));
+  assert.ok(!top.includes("jaspare-go-down"));
+  assert.equal(top.length, KNOWN_SHOPS.length - 2);
+});
+
+test("the main shop and each store know the same family; other shops have none", () => {
+  const fromMain = groupOf(KNOWN_SHOPS, "jaspare-main");
+  const fromStore = groupOf(KNOWN_SHOPS, "jaspare-go-down");
+  assert.equal(fromMain.main.slug, "jaspare-main");
+  assert.deepEqual(fromMain.stores.map((s) => s.slug), ["jaspare-city-beans", "jaspare-go-down"]);
+  assert.equal(fromStore.main.slug, "jaspare-main");
+  assert.deepEqual(fromStore.stores.map((s) => s.slug), fromMain.stores.map((s) => s.slug));
+  assert.equal(groupOf(KNOWN_SHOPS, "surefit-autoparts"), null);
+  assert.equal(groupOf(KNOWN_SHOPS, "nope"), null);
+  assert.equal(isStore(KNOWN_SHOPS.find((s) => s.slug === "jaspare-city-beans")), true);
+  assert.equal(isStore(KNOWN_SHOPS.find((s) => s.slug === "jaspare-main")), false);
 });
 
 test("every shop, the main shop included, opens its ordinary door", () => {
@@ -66,4 +79,12 @@ test("Jaspare stores keep stock screens only: no sales, orders, requests, quotes
     for (const id of ["sell", "orders", "requests", "quote", "receipt", "papers", "credit"]) assert.ok(!screenAllowed(slug, id), `${slug} ${id}`);
   }
   assert.equal(screensFor("jaspare-main"), null);
+});
+
+
+test("a main-shop admin looking into a store has every screen; the store's own staff keep stock only", () => {
+  assert.equal(screenAllowed("jaspare-city-beans", "sales"), false);
+  assert.equal(screenAllowed("jaspare-city-beans", "sales", true), true);
+  assert.equal(screenAllowed("jaspare-city-beans", "inventory"), true);
+  assert.equal(screenAllowed("jaspare-go-down", "transfers", true), true);
 });

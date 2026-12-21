@@ -1,4 +1,4 @@
-﻿/* Staff Profiles, in layers.
+/* Staff Profiles, in layers.
 
    The screen is one person's profile, cut into pages you move between with the strip
    under their photo: Overview, Details, Performance, Changes and Team. Editing opens
@@ -134,11 +134,11 @@ function TodayCard({ events, mine, inToday }) {
         </div>
         <div className={row}>
           <span className="text-xs text-white/70">First action</span>
-          <span className="text-sm font-bold tabular-nums">{w ? clockTime(w.first) : "â€”"}</span>
+          <span className="text-sm font-bold tabular-nums">{w ? clockTime(w.first) : "—"}</span>
         </div>
         <div className={row}>
           <span className="text-xs text-white/70">Latest action</span>
-          <span className="text-sm font-bold tabular-nums">{w ? clockTime(w.last) : "â€”"}</span>
+          <span className="text-sm font-bold tabular-nums">{w ? clockTime(w.last) : "—"}</span>
         </div>
       </div>
       {mine ? (
@@ -212,10 +212,10 @@ function Details({ person, data, mine, onEdit }) {
         <CardTitle icon={UserRound} right={mine ? <button onClick={onEdit} className="text-xs font-bold text-[#2563EB]">Edit</button> : null}>Basic information</CardTitle>
         <div className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-4">
           {[
-            ["Name", person.full_name || "â€”"],
-            ["Job title", person.job_title || "â€”"],
-            ["Phone", person.phone || "â€”"],
-            ["On the app since", first ? new Date(first + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "â€”"],
+            ["Name", person.full_name || "—"],
+            ["Job title", person.job_title || "—"],
+            ["Phone", person.phone || "—"],
+            ["On the app since", first ? new Date(first + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "—"],
           ].map(([l, v]) => (
             <div key={l} className="min-w-0"><div className={label}>{l}</div><span className={value}>{v}</span></div>
           ))}
@@ -302,7 +302,7 @@ function EditSheet({ form, setForm, onSave, onClose, saving, msg }) {
         </div>
         <div className="flex gap-2 border-t border-[#DEE3E9] px-4 py-3">
           <button onClick={onClose} className="flex-1 rounded-xl border border-[#DEE3E9] py-2.5 text-sm font-bold text-[#5A6472]">Cancel</button>
-          <button onClick={onSave} disabled={saving} className="flex-1 rounded-xl bg-[#2563EB] py-2.5 text-sm font-bold text-white disabled:opacity-60">{saving ? "Savingâ€¦" : "Save profile"}</button>
+          <button onClick={onSave} disabled={saving} className="flex-1 rounded-xl bg-[#2563EB] py-2.5 text-sm font-bold text-white disabled:opacity-60">{saving ? "Saving…" : "Save profile"}</button>
         </div>
       </div>
     </div>
@@ -395,7 +395,7 @@ export default function ProfileTab({ userId, userName, onMessage }) {
         <p className="rounded-xl bg-[#FBEAE8] p-3 text-xs text-[#DC3B2E]">{data.error}</p>
       )}
       {data.loading && ["overview", "performance", "changes"].includes(page) ? (
-        <p className="py-6 text-center text-xs text-[#5A6472]">Loading profileâ€¦</p>
+        <p className="py-6 text-center text-xs text-[#5A6472]">Loading profile…</p>
       ) : (
         <div key={`${id}-${page}`} className="bp-fade-up">
           {page === "overview" && <Overview data={data} mine={mine} inToday={here} />}
@@ -411,4 +411,3 @@ export default function ProfileTab({ userId, userName, onMessage }) {
     </div>
   );
 }
-

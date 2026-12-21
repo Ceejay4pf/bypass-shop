@@ -45,6 +45,7 @@ import { QuickTab, LedgerTab } from "./quick.jsx";
 import { PapersTab } from "./DocViewer.jsx";
 import { FinanceTab } from "./finance.jsx";
 import StoresCompare from "./StoresCompare.jsx";
+import LocationSwitcher from "./LocationSwitcher.jsx";
 import ShopMark from "./ShopMark.jsx";
 
 // `admin: true` = admin-only screen. `cap: "<key>"` = needs that capability
@@ -105,7 +106,7 @@ const NAV = [
    from `onLeave`: leaving the sign-in screen means "I'm a customer, not staff, at
    THIS shop", while choosing again means "wrong shop entirely". Somebody sitting in
    front of "Wrong shop" needs the second one. */
-export default function App({ onLeave, onChooseShop, shop }) {
+export default function App({ onLeave, onChooseShop, shop, group = null, onOpenLocation = null }) {
   const session = useAuth();
 
   // undefined = auth state still loading; null = signed out.
@@ -124,7 +125,7 @@ export default function App({ onLeave, onChooseShop, shop }) {
       {/* Both ways out are handed to the signed-in app too, not only to the sign-in
           screen. Somebody who is already in still has to be able to walk back — see
           the note over the Back button in the header. */}
-      <BypassShop session={session} shop={shop} onLeave={onLeave} onChooseShop={onChooseShop} />
+      <BypassShop session={session} shop={shop} onLeave={onLeave} onChooseShop={onChooseShop} group={group} onOpenLocation={onOpenLocation} />
       <EntryDoors session={session} />
     </ShopGate>
   );
@@ -367,7 +368,7 @@ function useClock() {
   return now;
 }
 
-function BypassShop({ session, shop, onLeave, onChooseShop }) {
+function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpenLocation = null }) {
   /* The shop's own name, on its own screens. Hardcoding "Jaspare Auto" here was
      harmless while there was one shop and becomes a lie the moment there are two —
      a Surefit storekeeper reading "Jaspare Auto" above their own stock has every
@@ -405,6 +406,24 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
     ].map((p) => Promise.resolve(p).catch(() => {})));
   }, [reloadItems, reloadNotifications, reloadCategories]);
   const admin = isAdmin(session);
+  /* JASPARE AUTO'S STORES ARE INSIDE THE MAIN SHOP. Which places this account can
+     open comes from its memberships (the database gives the main shop's admins and
+     managers a membership in each store), never from the address. */
+  const [myShops, setMyShops] = useState([]);
+  useEffect(() => {
+    if (!group) return undefined;
+    let alive = true;
+    api.fetchMyShops().then((r) => { if (alive && Array.isArray(r)) setMyShops(r); }).catch(() => {});
+    return () => { alive = false; };
+  }, [group?.main?.slug, session.user.id]);
+  const myRole = (slug) => myShops.find((m) => String(m.slug).toLowerCase() === String(slug).toLowerCase())?.role;
+  const groupMainRole = group ? myRole(group.main.slug) : "";
+  const groupViewer = Boolean(group) && (groupMainRole === "admin" || groupMainRole === "manager");
+  const groupStores = group ? group.stores.filter((s) => myRole(s.slug)) : [];
+  const showSwitcher = groupViewer && groupStores.length > 0 && typeof onOpenLocation === "function";
+  // A main-shop admin or manager looking into a store has every screen there.
+  const inStore = Boolean(shop?.parentSlug);
+  const fullAccess = groupViewer && inStore;
   // Shared role logins are pre-trusted — the role password is the
   // authorisation, so they never sit in the approval queue.
   const roleLogin = isRoleAccount(session);
@@ -477,7 +496,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
   const navItems = orderScreens(
     shopSlug,
     NAV.filter((n) => {
-      if (!screenAllowed(shopSlug, n.id)) return false;
+      if (!screenAllowed(shopSlug, n.id, fullAccess)) return false;
       if (n.oversight && !shop?.oversight) return false;
       if (n.admin) return admin;
       if (n.staffOnly) return !admin;
@@ -500,8 +519,8 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
      makes the hiding true. Sent to the shop's own first screen rather than to the
      dashboard, because at Quick Jet there isn't one. */
   useEffect(() => {
-    if (!screenAllowed(shopSlug, tab)) setTab(firstScreenFor(shopSlug));
-  }, [shopSlug, tab]);
+    if (!screenAllowed(shopSlug, tab, fullAccess)) setTab(firstScreenFor(shopSlug));
+  }, [shopSlug, tab, fullAccess]);
 
   /* ---- two screens at once ----
      So a list can be read against another list — what to reorder beside what is
@@ -1369,6 +1388,9 @@ function BypassShop({ session, shop, onLeave, onChooseShop }) {
             whole window, because half of 3xl is a column too narrow for a table
             of parts. */}
         <main className={`flex-1 p-4 w-full mx-auto ${split ? "max-w-[1700px]" : "max-w-3xl"}`}>
+          {showSwitcher && (
+            <LocationSwitcher main={group.main} stores={groupStores} current={shopSlug} onOpen={onOpenLocation} />
+          )}
           {/* When the phone's saved copy of the stock list is what's on screen,
               this replaces the red error rather than joining it. Both at once
               would say "broken" about a screen that is full of usable stock —
