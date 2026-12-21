@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
+import PublicPage from "./PublicPage.jsx";
 import Shopfront from "./shopfront.jsx";
 import FrontDoor from "./FrontDoor.jsx";
 import ShopPicker from "./ShopPicker.jsx";
@@ -9,7 +10,7 @@ import { DialogHost } from "./lib/dialogs.jsx";
 import { warmPdfTools } from "./DocViewer.jsx";
 import { forgetDoor } from "./lib/publicRoute.js";
 import {
-  KNOWN_SHOPS, resolveRoute, pathFor, mergeShops, findShop, storesOf, topLevelShops, groupOf } from "./lib/shopRoute.js";
+  KNOWN_SHOPS, LEGACY_SLUG, resolveRoute, pathFor, mergeShops, findShop, storesOf, topLevelShops, groupOf } from "./lib/shopRoute.js";
 import { setShop } from "./lib/shopScope.js";
 import { applyShopSkin } from "./lib/shopSkin.js";
 import { fetchShops } from "./lib/api.js";
@@ -170,6 +171,10 @@ function Root() {
      Somebody who answered wrongly got the shop right; making them choose it again
      would be a second question they have already answered. */
   const toDoor = useCallback(() => goto("door", route.slug), [goto, route.slug]);
+  /* "Staff sign in" from the landing page: no shop chosen. ShopGate sends them to theirs. */
+  const [anyShop, setAnyShop] = useState(false);
+  const pickStaff = useCallback(() => { setAnyShop(true); goto("staff", LEGACY_SLUG); }, [goto]);
+  const browse = useCallback((s) => goto("customer", s.slug), [goto]);
   const toOwner = useCallback(() => goto("owner"), [goto]);
 
   /* Offer "choose a different shop" only where there is a choice to make. With one
@@ -218,7 +223,7 @@ function Root() {
   }
   if (route.view === "picker") {
     return (
-      <ShopPicker shops={shops} onPick={pickShop} loading={loadingShops} onOwner={toOwner} />
+      <ShopPicker shops={shops} onStaff={pickStaff} onBrowse={browse} onOwner={toOwner} />
     );
   }
   if (route.view === "hub") {
@@ -241,7 +246,8 @@ function Root() {
   return (
     <Suspense fallback={<ScreenLoading />}>
       <App onLeave={toDoor} onChooseShop={chooseShop} shop={route.shop}
-           group={groupOf(shops, route.slug)} onOpenLocation={(slug) => goto("staff", slug)} />
+           group={groupOf(shops, route.slug)} anyShop={anyShop}
+           onOpenLocation={(slug) => { setAnyShop(false); goto("staff", slug); }} />
     </Suspense>
   );
 }
@@ -358,7 +364,13 @@ function ShopButtons({ shops, onPick }) {
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <Root />
+      {new URLSearchParams(location.search).has("r") || new URLSearchParams(location.search).has("ask") ? (
+        <PublicPage token={new URLSearchParams(location.search).get("r")}
+          shop={new URLSearchParams(location.search).get("ask")}
+          refNo={new URLSearchParams(location.search).get("ref")} />
+      ) : (
+        <Root />
+      )}
       <DialogHost />
     </ErrorBoundary>
   </React.StrictMode>

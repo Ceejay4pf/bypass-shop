@@ -3,6 +3,9 @@
 --------------------------------------------------------- */
 import React, { useMemo, useState, useEffect } from "react";
 import * as api from "./lib/api.js";
+import BuyerPin from "./BuyerPin.jsx";
+import { parseMpesaText } from "./lib/mpesaText.js";
+import { docQrs, newDocToken, saveSharedDoc } from "./lib/receiptQr.js";
 import { askConfirm, askNumber, askText, showError } from "./lib/dialogs.jsx";
 import { OUTCOMES as REQUEST_OUTCOMES, rankRequests, matchStock, stockLine } from "./lib/requests.js";
 import {
@@ -46,6 +49,7 @@ import {
 } from "./lib/auth.js";
 import { getDeviceId, thisDeviceLabel, agoText } from "./lib/device.js";
 import { SHOP_INFO } from "./lib/shopInfo.js";
+import { UpdatesPane } from "./StaffUpdates.jsx";
 import { currentShopSlug, currentShopId } from "./lib/shopScope.js";
 import { pendingQty, useOfflineQueue } from "./lib/offlineQueue.js";
 import WorkChat from "./WorkChat.jsx";
@@ -90,6 +94,7 @@ import {
   emptyCollection, customerDeliveryCharge, validateCollection, toReceiptFields,
   collectionHtml, COLLECTION_CSS, deliveryRowsHtml, feeAmount, STATUS_LABEL as COLLECTION_STATUS_LABEL,
 } from "./lib/receiptCollection.js";
+import { proofOfDeliveryHtml } from "./lib/proofOfDelivery.js";
 import SetupNotice from "./SetupNotice.jsx";
 /* How tightly a printed stock list packs its rows, and the stamp that goes on
    every page. Pure, so the page count promised on screen is worked out by the
@@ -11007,7 +11012,7 @@ export function StaffFeedTab({
   onChanged,
   onGo,
 }) {
-  const [pane, setPane] = useState("team"); // team | ask
+  const [pane, setPane] = useState("team"); // team | updates | ask
   return (
     <div className="bp-fade-up flex flex-col" style={{ height: "calc(100vh - 8.5rem)" }}>
       <SectionTitle
@@ -11018,9 +11023,10 @@ export function StaffFeedTab({
       {/* Two pills, not a menu. Which chat you are in has to be readable at a
           glance, and switching has to cost one tap — anything deeper and the
           assistant goes unused. */}
-      <div className="flex gap-1.5 mb-3 shrink-0">
+      <div className="flex gap-1.5 mb-3 shrink-0 overflow-x-auto">
         {[
           { key: "team", label: "Team", icon: MessageCircle },
+          { key: "updates", label: "Updates", icon: Users },
           { key: "ask", label: "Ask the system", icon: Wand2 },
         ].map((p) => (
           <button
@@ -11037,7 +11043,9 @@ export function StaffFeedTab({
         ))}
       </div>
 
-      {pane === "ask" ? (
+      {pane === "updates" ? (
+        <UpdatesPane userId={userId} user={user} admin={admin} />
+      ) : pane === "ask" ? (
         <CommandBox
           fill
           items={items}
@@ -13032,6 +13040,7 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
     const issued = new Date();
     const validUntil = addDays(issued, 14);
     const totalQty = filledLines.reduce((n, l) => n + (Number(l.qty) || 0), 0);
+    const docToken = newDocToken();
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>Quotation ${number || ""}</title>
 <style>
@@ -13088,11 +13097,13 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
     <td><div class="line"></div>Customer signature &amp; date (to accept)</td>
   </tr></table>
 
+  ${docQrs(docToken, number)}
   <div class="foot">${escapeHtml(SHOP_INFO.footer || "Thank you for your business.")}</div>
   <div class="mainshop">${mainLine(SHOP_INFO)}</div>
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
+    saveSharedDoc(docToken, html);
     openDocument(html);
   };
 
@@ -13162,6 +13173,7 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
           <Field label="Customer name (optional)">
             <input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="e.g. James / ABC Garage" className={inputCls} />
           </Field>
+          {vatOn && <BuyerPin value={buyer} onChange={setBuyer} inputCls={inputCls} />}
         </div>
         <div className="flex-1">
           <Field label="Phone (for WhatsApp)">
@@ -13309,6 +13321,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   /* M-PESA code / card slip / bank reference. It is printed on the paper so the
      customer and the shop can both match it to the payment; it is not stored. */
   const [payRef, setPayRef] = useState("");
+  const [payShot, setPayShot] = useState(""); // picture of the M-PESA message, printed if attached
   const [paid, setPaid] = useState("");
   const [lines, setLines] = useState(
     draft?.lines?.length ? draft.lines : [{ desc: "", qty: "1", price: "" }]
@@ -13359,6 +13372,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   //  - "inclusive": prices already include VAT -> back-calculate it out (total unchanged)
   //  - "exclusive": prices are pre-tax -> add VAT on top (total grows)
   const [vatOn, setVatOn] = useState(false);
+  const [buyer, setBuyer] = useState({ pin: "", name: "", note: "" });
   const [vatMode, setVatMode] = useState("inclusive"); // "inclusive" | "exclusive"
   const vatRate = SHOP_INFO.vatRate || 0.16;
   // What kind of document to print: a paid Receipt, an Invoice (request for
@@ -13688,6 +13702,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
        the make / parts / tagline lines, the second email, customer type, the
        "Items" count, amount in words, the "reporting to" line, and the signature
        boxes on everything but a delivery note. */
+    const docToken = newDocToken();
     const html = `<!doctype html><html><head><meta charset="utf-8">
 <title>${docTitle} ${number || ""}</title>
 <style>
@@ -13781,11 +13796,15 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
     <td><div class="line"></div>Received by (name &amp; sign)</td>
   </tr></table>` : ""}
 
+  ${vatOn && buyer.pin ? `<div class="note">Customer PIN: <b>${escapeHtml(buyer.pin)}</b>${buyer.name ? ` · ${escapeHtml(buyer.name)}` : ""}</div>` : ""}
+  ${docQrs(docToken, number)}
+  <!--private-->${payShot && !isDelivery ? `<div style="text-align:center;margin:8px 0"><img alt="M-PESA message" style="max-width:70mm;max-height:90mm" src="${payShot}"></div>` : ""}<!--/private-->
   <div class="foot">${escapeHtml(SHOP_INFO.footer || "")}</div>
 ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}</div>` : ""}
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
+    saveSharedDoc(docToken, html);
     openDocument(html);
   };
 
@@ -14409,6 +14428,34 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
           />
         </Field>
       </div>
+      <div className="mt-3">
+        <Field label="Paste the customer's M-PESA message (optional)">
+          <textarea
+            rows={2}
+            className={inputCls}
+            onChange={(e) => {
+              const m = parseMpesaText(e.target.value);
+              if (m.amount) { setPaid(String(m.amount)); setMethod("M-PESA"); }
+              if (m.code) setPayRef(m.code);
+            }}
+          />
+        </Field>
+        <label className="block mt-2 text-xs text-[#5A6472]">
+          Or attach a picture of the message (optional)
+          <input
+            type="file"
+            accept="image/*"
+            className="block mt-1"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return setPayShot("");
+              const reader = new FileReader();
+              reader.onload = () => setPayShot(String(reader.result));
+              reader.readAsDataURL(f);
+            }}
+          />
+        </label>
+      </div>
       {method !== "Cash" && method !== "Credit (unpaid)" && (
         <div className="mt-3">
           <Field label={method === "M-PESA" ? "M-PESA code (printed on the receipt)" : "Reference (printed on the receipt)"}>
@@ -14563,6 +14610,16 @@ function PastReceipts({ past, user }) {
             <span>{r.lines.length} item(s){r.method ? ` · ${r.method}` : ""}{r.phone ? ` · ${r.phone}` : ""}</span>
             <span>{fmtDateTime(r.ts)}</span>
           </div>
+          {r.lines.length > 0 && (
+            <div className="mt-2 flex justify-end">
+              <button
+                onClick={() => openDocument(proofOfDeliveryHtml({ info: SHOP_INFO, receipt: r, user }), { title: `Proof of Delivery ${r.number || ""}` })}
+                className="text-[#2563EB] text-xs font-semibold border border-[#DEE3E9] rounded px-2.5 py-1 flex items-center gap-1 hover:bg-[#EEF2F6]"
+              >
+                <FileText size={12} /> Proof of delivery
+              </button>
+            </div>
+          )}
           {r.docType !== "Delivery Note" && r.lines.length > 0 && (
             <div className="mt-2 flex justify-end gap-2">
               <button

@@ -3139,3 +3139,33 @@ export async function fetchGroupOverview(mainSlug, from, to) {
   }
   return data || { locations: [], people: [] };
 }
+
+/* ---- MAIN SHOP: ALL SHOPS (supabase/main_shop_all_shops.sql) ---- */
+async function mainRpc(fn, args) {
+  const { data, error } = await supabase.rpc(fn, args);
+  if (error) throw new Error(error.message);
+  return data;
+}
+export const fetchAllShopStock = (q) => mainRpc("all_shop_stock", { p_query: q });
+export const fetchAllShopDebts = () => mainRpc("all_shop_debts");
+export const collectDebt = (ids, amount, method, reference, by) =>
+  mainRpc("collect_debt", { p_accounts: ids, p_amount: amount, p_method: method, p_reference: reference || null, p_by: by });
+
+/* ---- PAYROLL (supabase/payroll.sql) ---- */
+export const payRpc = (fn, args) => mainRpc(fn, args);
+
+/* ---- PART PHOTOS (supabase/part_photos.sql) ---- */
+export async function searchPartsForPhoto(q) {
+  const words = String(q || "").replace(/[^\p{L}\p{N} -]/gu, " ").split(/\s+/).filter(Boolean);
+  let query = shopFrom("inventory").select("id,code,brand,model,name,side").order("code").limit(20);
+  for (const w of words) query = query.or(["code", "brand", "model", "name"].map((c) => `${c}.ilike.%${w}%`).join(","));
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data || [];
+}
+export const partPhotoUrl = (id) => supabase.storage.from("part-photos").getPublicUrl(`${id}.jpg`).data.publicUrl;
+export async function uploadPartPhoto(id, blob) {
+  const { error } = await supabase.storage.from("part-photos")
+    .upload(`${id}.jpg`, blob, { upsert: true, contentType: "image/jpeg" });
+  if (error) throw new Error(error.message);
+}

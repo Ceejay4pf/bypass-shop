@@ -142,7 +142,7 @@ export default function LoginGate({ onLeave, shop }) {
   /* The logins THIS shop offers. Jaspare has four; Sure Fit has Keziah and Admin.
      Read from the slug rather than held in state, because the slug is settled before
      this screen is drawn and cannot change while somebody is looking at it. */
-  const roles = rolesFor(currentShopSlug());
+  const roles = shop?.anyShop ? [] : rolesFor(currentShopSlug());
   const chosenRole = roles.find((r) => r.key === roleKey) || null;
 
   /* An invented address can never receive anything. Accounts made from a name

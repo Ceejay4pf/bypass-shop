@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import OfflineBar from "./OfflineBar.jsx";
+import SnapShare from "./SnapShare.jsx";
 import {
   Search, Plus, PackagePlus, ShoppingCart, Bell, Boxes, LogOut, User,
   LayoutDashboard, FileBarChart, Settings as SettingsIcon,
@@ -45,6 +46,10 @@ import { QuickTab, LedgerTab } from "./quick.jsx";
 import { PapersTab } from "./DocViewer.jsx";
 import { FinanceTab } from "./finance.jsx";
 import StoresCompare from "./StoresCompare.jsx";
+import MainDesk from "./MainDesk.jsx";
+import Payroll from "./Payroll.jsx";
+import PartPhotos from "./PartPhotos.jsx";
+import Inbox from "./Inbox.jsx";
 import LocationSwitcher from "./LocationSwitcher.jsx";
 import ShopMark from "./ShopMark.jsx";
 
@@ -77,6 +82,10 @@ const NAV = [
   { id: "receipt", label: "Receipt", icon: Receipt },
   /* Every receipt, quotation and report opened on this phone, to open and send again. */
   { id: "papers", label: "Saved Papers", icon: FolderOpen },
+  { id: "inbox", label: "Customer Enquiries", icon: Wallet },
+  { id: "photos", label: "Part Photos", icon: Wallet },
+  { id: "payroll", label: "Clock In & Payroll", icon: Wallet },
+  { id: "maindesk", label: "All Shops: Stock & Debts", icon: Wallet, mainOnly: true },
   { id: "credit", label: "Credit Accounts", icon: Wallet },
   { id: "transfers", label: "Branch Transfers", icon: ArrowRightLeft },
   { id: "feed", label: "Staff Feed", icon: MessageCircle },
@@ -106,7 +115,7 @@ const NAV = [
    from `onLeave`: leaving the sign-in screen means "I'm a customer, not staff, at
    THIS shop", while choosing again means "wrong shop entirely". Somebody sitting in
    front of "Wrong shop" needs the second one. */
-export default function App({ onLeave, onChooseShop, shop, group = null, onOpenLocation = null }) {
+export default function App({ anyShop, onLeave, onChooseShop, shop, group = null, onOpenLocation = null }) {
   const session = useAuth();
 
   // undefined = auth state still loading; null = signed out.
@@ -117,11 +126,11 @@ export default function App({ onLeave, onChooseShop, shop, group = null, onOpenL
       </div>
     );
   }
-  if (!session) return <LoginGate onLeave={onLeave} shop={shop} />;
+  if (!session) return <LoginGate onLeave={onLeave} shop={anyShop ? { ...shop, name: "Staff sign in", anyShop: true } : shop} />;
   /* The doors go OVER the app, not instead of it, so the inventory is being
      fetched while they roll — the animation costs the shop no waiting. */
   return (
-    <ShopGate session={session} shop={shop} onChooseShop={onChooseShop}>
+    <ShopGate session={session} shop={shop} onChooseShop={onChooseShop} anyShop={anyShop} onOpenLocation={onOpenLocation}>
       {/* Both ways out are handed to the signed-in app too, not only to the sign-in
           screen. Somebody who is already in still has to be able to walk back — see
           the note over the Back button in the header. */}
@@ -163,7 +172,7 @@ export default function App({ onLeave, onChooseShop, shop, group = null, onOpenL
    year: an unreachable database is a screen you retry, a merged one is a stock take
    you cannot trust.
 --------------------------------------------------------- */
-function ShopGate({ session, shop, onChooseShop, children }) {
+function ShopGate({ session, shop, onChooseShop, anyShop, onOpenLocation, children }) {
   const slug = shop?.slug || "";
   const [state, setState] = useState("checking"); // checking | ok | wrong | unavailable
   const [mine, setMine] = useState([]);
@@ -189,7 +198,12 @@ function ShopGate({ session, shop, onChooseShop, children }) {
       }
       if (!alive) return;
 
-      if (answer === "no") {
+      /* Signed in from the landing page: go to their own shop, or offer only theirs. */
+      if (anyShop && answer === "no" && all.length === 1) {
+        onOpenLocation(all[0].slug);
+        return;
+      }
+      if (answer === "no" || (anyShop && all.length > 1)) {
         setMine(all);
         setState("wrong");
         return;
@@ -259,7 +273,7 @@ function ShopGate({ session, shop, onChooseShop, children }) {
         <div className="w-full max-w-md bg-[#0C1424] ring-1 ring-white/10 rounded-2xl p-6 text-center">
           <AlertTriangle size={28} className="text-[#E0A93B] mx-auto" />
           <h1 className="text-white text-lg font-extrabold uppercase tracking-wide mt-3">
-            Wrong shop
+            {anyShop && mine.length ? "Your shops" : "Wrong shop"}
           </h1>
           <p className="text-[#9FB3CC] text-sm mt-2 leading-relaxed">
             {session.user.email} is signed in, but this account does not work at{" "}
@@ -406,6 +420,8 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
     ].map((p) => Promise.resolve(p).catch(() => {})));
   }, [reloadItems, reloadNotifications, reloadCategories]);
   const admin = isAdmin(session);
+  /* A worker with their own login is marked present just by signing in. */
+  useEffect(() => { api.payRpc("clock_in").catch(() => {}); }, [session?.user?.id]);
   /* JASPARE AUTO'S STORES ARE INSIDE THE MAIN SHOP. Which places this account can
      open comes from its memberships (the database gives the main shop's admins and
      managers a membership in each store), never from the address. */
@@ -498,6 +514,8 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
     NAV.filter((n) => {
       if (!screenAllowed(shopSlug, n.id, fullAccess)) return false;
       if (n.oversight && !shop?.oversight) return false;
+      if (n.id === "payroll" || n.id === "photos" || n.id === "inbox") return true;
+      if (n.mainOnly) return shopSlug === "jaspare-main" && (groupMainRole === "admin" || groupMainRole === "manager");
       if (n.admin) return admin;
       if (n.staffOnly) return !admin;
       if (n.cap) return can(n.cap);
@@ -519,7 +537,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
      makes the hiding true. Sent to the shop's own first screen rather than to the
      dashboard, because at Quick Jet there isn't one. */
   useEffect(() => {
-    if (!screenAllowed(shopSlug, tab, fullAccess)) setTab(firstScreenFor(shopSlug));
+    if (tab !== "payroll" && tab !== "photos" && tab !== "inbox" && !screenAllowed(shopSlug, tab, fullAccess)) setTab(firstScreenFor(shopSlug));
   }, [shopSlug, tab, fullAccess]);
 
   /* ---- two screens at once ----
@@ -1163,6 +1181,10 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
           onDraftUsed={() => setReceiptDraft(null)}
         />
       )}
+      {id === "payroll" && <Payroll />}
+      {id === "photos" && <PartPhotos />}
+      {id === "inbox" && <Inbox />}
+      {id === "maindesk" && shopSlug === "jaspare-main" && <MainDesk user={user} />}
       {id === "credit" && <CreditAccountsTab user={user} admin={admin} />}
       {id === "transfers" && <TransfersTab items={items} user={user} admin={admin} />}
       {id === "requests" && <RequestsTab items={items} user={user} admin={admin} />}
@@ -1383,6 +1405,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
           </div>
         </header>
         <OfflineBar onSyncNow={() => api.flushOfflineSales()} />
+        <SnapShare />
 
         {/* One screen keeps its comfortable reading width; two are given the
             whole window, because half of 3xl is a column too narrow for a table

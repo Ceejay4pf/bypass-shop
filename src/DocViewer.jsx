@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, Download, Printer, Loader2, MessageCircle, Check, AlertTriangle, Camera, FileText, Image as ImageIcon, FileType, FolderOpen, Trash2, X } from "lucide-react";
 import { askConfirm } from "./lib/dialogs.jsx";
+import { lastPhoneLink } from "./lib/snapShare.js";
 import { savePaper, listPapers, deletePaper, clearPapers } from "./lib/paperStore.js";
 
 /* ======================= DOCUMENT VIEWER =======================
@@ -488,7 +489,7 @@ function DocViewer({ html, title, onClose }) {
   };
 
   const whatsapp = () =>
-    window.open(`https://wa.me/?text=${encodeURIComponent(title)}`, "_blank", "noopener");
+    window.open(lastPhoneLink(title), "_blank", "noopener");
 
   const openAsPage = () => {
     try {
