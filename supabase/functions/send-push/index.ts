@@ -59,6 +59,8 @@ Deno.serve(async (req) => {
       body = what[String(r.type)] ?? `${r.type}: ${r.name ?? ""}`;
       to = await members(shopId, ["admin", "manager"]);
     } else if (table === "messages") {
+      // The assistant only repeats what already sent its own alert.
+      if (!r.user_id && r.author === "Customer Assistant") return new Response("skipped");
       title = clip(r.author || "Staff Feed", 40);
       body = clip(r.body);
       tag = "chat";

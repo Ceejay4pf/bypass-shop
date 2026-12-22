@@ -1,5 +1,5 @@
 -- Run once in Supabase SQL Editor (after customer_requests.sql). Safe to re-run.
--- Posts every customer request to the staff feed as "Customer Requests AI",
+-- Posts every customer request to the staff feed as "Customer Assistant",
 -- plus a daily round-up at 6:00 pm Nairobi time (15:00 UTC).
 
 create or replace function public.post_request_to_feed()
@@ -7,8 +7,8 @@ returns trigger language plpgsql security definer set search_path = public as $$
 declare v_shop uuid := nullif(to_jsonb(new)->>'shop_id','')::uuid; v_name text;
 begin
   select name into v_name from public.shops where id = v_shop;
-  insert into public.messages (author, body, shop_id, shop_name)
-  values ('Customer Requests AI',
+  insert into public.messages (user_id, author, body, shop_id, shop_name)
+  values (null, 'Customer Assistant',
     'Hey team! A customer' || coalesce(' at ' || v_name, '') || ' just asked for: ' || new.text
     || coalesce(' (car: ' || nullif(new.car,'') || ')', '')
     || case new.outcome when 'none' then E'.\nWe did not have it. Who can source it?'
@@ -30,7 +30,7 @@ create trigger customer_request_to_feed after insert on public.customer_requests
 create or replace function public.post_daily_requests()
 returns void language sql security definer set search_path = public as $$
   insert into public.messages (author, body, shop_id, shop_name)
-  select 'Customer Requests AI',
+  select 'Customer Assistant',
          'Today''s round-up' || coalesce(' for ' || s.name, '') || ': ' || count(*) || E' request(s).\n'
          || string_agg('- ' || r.text || coalesce(' (' || nullif(r.car,'') || ')', '')
               || case r.outcome when 'none' then ': not in stock' when 'had' then ': no sale' else ': sold' end,

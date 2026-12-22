@@ -9,6 +9,7 @@ const TEST_PIN = "A020271461I";
 export default function TopProfile({ user, admin, count = 0, onGo }) {
   const [open, setOpen] = useState(false);
   const [photoOk, setPhotoOk] = useState(true);
+  const [pin, setPin] = useState("");
   const [kra, setKra] = useState({ state: "idle", text: "Not checked yet" });
   const box = useRef(null);
 
@@ -21,8 +22,8 @@ export default function TopProfile({ user, admin, count = 0, onGo }) {
 
   const checkKra = async () => {
     setKra({ state: "busy", text: "Checking with KRA…" });
-    const { data, error } = await supabase.functions.invoke("kra-pin", { body: { pin: TEST_PIN } });
-    if (!error && data?.name) setKra({ state: "ok", text: `Connected. Test PIN is registered to ${data.name}.` });
+    const { data, error } = await supabase.functions.invoke("kra-pin", { body: { pin: (pin.trim().toUpperCase() || TEST_PIN) } });
+    if (!error && data?.name) setKra({ state: "ok", text: `Connected. That PIN is registered to ${data.name}.` });
     else setKra({ state: "bad", text: data?.error || "Could not reach the KRA check. Look at the keys in Supabase." });
   };
 
@@ -61,6 +62,8 @@ export default function TopProfile({ user, admin, count = 0, onGo }) {
           <div className="mb-3 rounded-md bg-[#EEF2F6] p-2 text-xs">
             <div className="flex items-center gap-1.5 font-bold"><ShieldCheck size={14} /> KRA PIN lookup</div>
             <p className={`mt-1 ${tone}`}>{kra.text}</p>
+            <input value={pin} onChange={(e) => setPin(e.target.value)} placeholder={`PIN to check (blank = ${TEST_PIN})`}
+              className="mt-2 w-full rounded-md border border-[#DEE3E9] bg-white px-2 py-1.5 text-xs" />
             <button onClick={checkKra} disabled={kra.state === "busy"}
               className="mt-2 rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">Check KRA now</button>
           </div>

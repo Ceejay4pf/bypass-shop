@@ -8,7 +8,7 @@
    is a direct message, which needs supabase/staff_dm.sql to have been run once; until
    then the shared room works as before and sending a direct message says so. */
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, Search, Send, Trash2, Users, Phone, AlertTriangle, MessageCircle, Lock } from "lucide-react";
+import { Headset, ChevronLeft, Search, Send, Trash2, Users, Phone, AlertTriangle, MessageCircle, Lock } from "lucide-react";
 import { supabase } from "./lib/supabase.js";
 import * as api from "./lib/api.js";
 import { askConfirm } from "./lib/dialogs.jsx";
@@ -204,7 +204,9 @@ export default function WorkChat({ userId, user, admin }) {
                 </div>
               )}
               <div className={`group flex items-end gap-2 ${mine ? "flex-row-reverse" : ""} ${sameAsAbove ? "mt-0.5" : "mt-2"}`}>
-                {!mine && (isAll ? (sameAsAbove ? <span className="w-8 shrink-0" /> : <Avatar name={m.author} size={32} />) : null)}
+                {!mine && (isAll ? (sameAsAbove ? <span className="w-8 shrink-0" /> : (!m.userId && m.author === "Customer Assistant"
+                  ? <span className="w-8 h-8 shrink-0 rounded-full bg-[#2563EB] text-white flex items-center justify-center"><Headset size={17} /></span>
+                  : <Avatar name={m.author} size={32} />)) : null)}
                 <div className={`flex max-w-[78%] flex-col ${mine ? "items-end" : "items-start"}`}>
                   {isAll && !mine && !sameAsAbove && (
                     <div className="mb-0.5 px-1 text-[11px] text-[#5A6472]">

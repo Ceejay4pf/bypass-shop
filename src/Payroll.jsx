@@ -13,7 +13,6 @@ export default function Payroll() {
   const [monday, setMonday] = useState(() => mondayOf(todayNairobi()));
   const [people, setPeople] = useState([]);
   const [pay, setPay] = useState(null); // stays null for anyone who is not the pay admin
-  const [pins, setPins] = useState({});
   const [msg, setMsg] = useState("");
   const load = async () => {
     try { setPeople(await api.payRpc("clock_list")); } catch (e) { setMsg(e.message); }
@@ -24,25 +23,44 @@ export default function Payroll() {
     try { await api.payRpc(fn, args); setMsg(done); await load(); } catch (e) { setMsg(e.message); }
   };
   const total = (pay || []).reduce((s, w) => s + weekPay(w, w.days).total, 0);
-  const pinBox = (id) => (
-    <input className={`${input} w-20`} type="password" inputMode="numeric" maxLength={4} placeholder="PIN"
-      value={pins[id] || ""} onChange={(e) => setPins({ ...pins, [id]: e.target.value })} />
-  );
+  // Ticks show at once; the server catches up, and a failure reloads the truth.
+  const mark = async (list, present) => {
+    const ids = new Set(list.map((p) => p.id));
+    setPeople((all) => all.map((p) => (ids.has(p.id) ? { ...p, in: present } : p)));
+    try {
+      for (const p of list) await api.payRpc("set_day", { p_staff: p.id, p_day: todayNairobi(), p_present: present });
+      setMsg("");
+    } catch (e) { setMsg(e.message); }
+    await load();
+  };
+  const shopLabel = (n) => (n === "Motomate" ? "Motormate" : n);
+  const groups = [...new Set(people.map((p) => p.shop))]
+    .sort((a, b) => (b === "Jaspare Main") - (a === "Jaspare Main") || a.localeCompare(b));
 
   return (
     <div>
       {msg && <p className="text-xs text-[#5A6472] mb-2">{msg}</p>}
-      <h3 className="font-bold text-sm text-[#1B2430] mb-2">Clock in for today</h3>
-      {people.map((p) => (
-        <div key={p.id} className={`${box} flex items-center justify-between gap-2`}>
-          <span>{p.name}<span className="block text-xs text-[#5A6472]">{p.shop}</span></span>
-          {p.in ? <b className="text-green-700 text-xs">In ✓</b> : (
-            <span className="flex gap-2">{pinBox(p.id)}
-              <button className={btn} onClick={() => run("clock_in", { p_staff: p.id, p_pin: pins[p.id] || "" }, `${p.name} clocked in.`)}>Clock in</button>
-            </span>
-          )}
-        </div>
-      ))}
+      <h3 className="font-bold text-sm text-[#1B2430] mb-1">Today: {people.filter((p) => p.in).length} of {people.length} present</h3>
+      <p className="text-xs text-[#5A6472] mb-2">{pay ? "Tap a name to tick present. Tap again to undo." : "Only the pay admin can tick attendance."}</p>
+      {!people.length && <p className="text-xs text-[#DC3B2E] mb-2">No workers found. Run supabase/payroll.sql once.</p>}
+      {groups.map((g) => {
+        const team = people.filter((p) => p.shop === g);
+        const waiting = team.filter((p) => !p.in);
+        return (
+          <div key={g} className="mb-3">
+            <div className="flex items-center justify-between mb-1">
+              <b className="text-xs uppercase text-[#5A6472]">{shopLabel(g)}</b>
+              {pay && waiting.length > 0 && <button className={btn} onClick={() => mark(waiting, true)}>All present</button>}
+            </div>
+            {team.map((p) => (
+              <button type="button" key={p.id} disabled={!pay} aria-pressed={p.in} onClick={() => mark([p], !p.in)}
+                className={`w-full flex items-center justify-between text-left rounded-md border px-3 py-3 mb-1 text-sm ${p.in ? "border-green-600 bg-green-600 text-white font-bold" : "border-[#DEE3E9] bg-white text-[#1B2430]"}`}>
+                <span>{p.name}</span><span>{p.in ? "✓ Present" : "○"}</span>
+              </button>
+            ))}
+          </div>
+        );
+      })}
       {pay && <PayReport />}
       {pay && <PayEstimate />}
       {pay && (
@@ -56,7 +74,7 @@ export default function Payroll() {
             const r = weekPay(w, w.days);
             return (
               <div key={w.id} className={box}>
-                <div className="flex justify-between gap-2 font-bold"><span>{w.name} · {w.shop}</span><span>{ksh(r.total)}</span></div>
+                <div className="flex justify-between gap-2 font-bold"><span>{w.name} · {shopLabel(w.shop)}</span><span>{ksh(r.total)}</span></div>
                 <div className="text-xs text-[#5A6472]">{r.came}/6 days · salary {ksh(r.salary)} + transport {ksh(r.transport)}</div>
                 <div className="flex gap-1 my-2">
                   {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, i) => (
@@ -66,9 +84,6 @@ export default function Payroll() {
                       {d}
                     </button>
                   ))}
-                </div>
-                <div className="flex gap-2">{pinBox("set" + w.id)}
-                  <button className={input} onClick={() => run("set_pin", { p_staff: w.id, p_pin: pins["set" + w.id] || "" }, `PIN saved for ${w.name}.`)}>Set PIN</button>
                 </div>
               </div>
             );

@@ -13173,7 +13173,6 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
           <Field label="Customer name (optional)">
             <input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="e.g. James / ABC Garage" className={inputCls} />
           </Field>
-          {vatOn && <BuyerPin value={buyer} onChange={setBuyer} inputCls={inputCls} />}
         </div>
         <div className="flex-1">
           <Field label="Phone (for WhatsApp)">
@@ -13501,7 +13500,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
      and it does not fill it in again. */
   const dismissAuto = () => {
     setLines([{ desc: "", qty: "1", price: "" }]);
-    setCustomer(""); setPhone("");
+    setCustomer(""); setPhone(""); setBuyer({ pin: "", name: "", note: "" });
     setSource({ fromQuote: null, fromSales: [] });
     setAutoFilled(null);
     setShowSales(true);
@@ -13513,7 +13512,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
   const pullQuote = (q) => {
     const d = quoteToDraft(q);
     if (!d) return;
-    setCustomer(d.customer); setPhone(d.phone);
+    setCustomer(d.customer); setPhone(d.phone); setBuyer({ pin: "", name: "", note: "" });
     setLines(d.lines.length ? d.lines : [{ desc: "", qty: "1", price: "" }]);
     setDiscount(d.discount);
     setSource({ fromQuote: d.fromQuote, fromSales: [] });
@@ -13581,7 +13580,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
      these same lines, so clearing them at save is a receipt that cannot be
      reprinted for the customer standing at the counter. */
   const resetForm = () => {
-    setCustomer(""); setPhone(""); setDiscount(""); setPaid(""); setMethod("Cash"); setPayRef("");
+    setCustomer(""); setPhone(""); setBuyer({ pin: "", name: "", note: "" }); setDiscount(""); setPaid(""); setMethod("Cash"); setPayRef("");
     setLines([{ desc: "", qty: "1", price: "" }]);
     setDocType("Receipt"); setCustomerType("Walk-in");
     setCollection(emptyCollection());
@@ -13610,6 +13609,7 @@ export function ReceiptTab({ items, user, draft = null, onDraftUsed }) {
           total: Math.round(grand), paid: paidNum, method,
           vat: vatOn ? Math.round(vat) : 0, vatRate: vatOn ? vatRate : 0,
           kraPin: vatOn ? SHOP_INFO.branch.kraPin : "",
+          buyerPin: vatOn ? buyer.pin : "", buyerName: vatOn ? buyer.name : "",
           docType, stamp, customerType,
           ...toReceiptFields(col),
           /* Where this came from, on the row. See supabase/receipt_sources.sql. */
@@ -13830,6 +13830,7 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
         `Status: ${stamp}\n` +
         `\n${rows}\n\nSubtotal: KES ${gross.toLocaleString()}` +
         (disc ? `\nDiscount: -KES ${disc.toLocaleString()}` : "") +
+        (vatOn && buyer.pin ? `\nCustomer PIN: ${buyer.pin} ${buyer.name}` : "") +
         (vatOn ? `\nVAT ${Math.round(vatRate * 100)}%${vatMode === "exclusive" ? " (added)" : " (incl.)"}: KES ${Math.round(vat).toLocaleString()}` : "") +
         `\n*Total${vatOn ? " (incl. VAT)" : ""}: KES ${Math.round(grand).toLocaleString()}*` +
         (feeAmount(col) ? (col.deliveryFeePayer === "customer"
@@ -14197,6 +14198,11 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
           </Field>
         </div>
       </div>
+
+      {vatOn && (
+        <BuyerPin value={buyer} onChange={setBuyer} inputCls={inputCls}
+          onPick={(name) => setCustomer((c) => c || name)} />
+      )}
 
       {/* Customer type — walk-in, referred, or a commission job. */}
       <Field label="Customer type">

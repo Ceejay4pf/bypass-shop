@@ -1457,6 +1457,8 @@ export function rowToReceipt(r) {
     vat: Number(r.vat) || 0,
     vatRate: Number(r.vat_rate) || 0,
     kraPin: r.kra_pin || "",
+    buyerPin: r.buyer_pin || "",
+    buyerName: r.buyer_name || "",
     docType: r.doc_type || "Receipt",
     stamp: r.stamp || "",
     customerType: r.customer_type || "",
@@ -1498,6 +1500,19 @@ export async function fetchReceipts(limit = 200) {
   return data.map(rowToReceipt);
 }
 
+/* Customers whose PIN is already on an earlier receipt, matched by name or PIN. */
+export async function findBuyers(term) {
+  const t = String(term).replace(/[^\p{L}\p{N} .&'-]/gu, "").trim();
+  if (t.length < 3) return [];
+  const { data, error } = await shopFrom("receipts").select("buyer_pin,buyer_name")
+    .not("buyer_pin", "is", null)
+    .or(`buyer_name.ilike."%${t}%",buyer_pin.ilike."%${t}%"`)
+    .order("ts", { ascending: false }).limit(50);
+  if (error) throw error;
+  const seen = new Map(data.map((r) => [r.buyer_pin, { pin: r.buyer_pin, name: r.buyer_name }]));
+  return [...seen.values()].slice(0, 5);
+}
+
 export async function saveReceipt(rc, byName) {
   const number = await nextReceiptNumber();
   const row = {
@@ -1519,6 +1534,8 @@ export async function saveReceipt(rc, byName) {
     from_quote: rc.fromQuote || null,
     from_sales: rc.fromSales || [],
     created_by: byName || null,
+    // Sent only when used, so receipts still save before receipt_buyer_pin.sql is run.
+    ...(rc.buyerPin ? { buyer_pin: rc.buyerPin, buyer_name: rc.buyerName } : {}),
   };
   /* The collection / delivery columns only exist once supabase/receipt_collection.sql
      has been run. Sending them on EVERY receipt made every receipt fail on a database

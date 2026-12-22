@@ -173,7 +173,10 @@ function Root() {
   const toDoor = useCallback(() => goto("door", route.slug), [goto, route.slug]);
   /* "Staff sign in" from the landing page: no shop chosen. ShopGate sends them to theirs. */
   const [anyShop, setAnyShop] = useState(false);
-  const pickStaff = useCallback(() => { setAnyShop(true); goto("staff", LEGACY_SLUG); }, [goto]);
+  const pickStaff = useCallback((s) => {
+    setAnyShop(!s);
+    goto("staff", s ? s.slug : LEGACY_SLUG);
+  }, [goto]);
   const browse = useCallback((s) => goto("customer", s.slug), [goto]);
   const toOwner = useCallback(() => goto("owner"), [goto]);
 
