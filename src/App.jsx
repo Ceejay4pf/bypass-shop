@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import OfflineBar from "./OfflineBar.jsx";
+import TopProfile from "./TopProfile.jsx";
 import SnapShare from "./SnapShare.jsx";
 import {
   Search, Plus, PackagePlus, ShoppingCart, Bell, Boxes, LogOut, User,
@@ -1394,16 +1395,7 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
                 {now.toLocaleTimeString("en-KE", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
               </span>
             </div>
-            <div className="text-right">
-              <div className="flex items-center gap-1.5 text-[#1B2430] text-sm font-semibold">
-                <User size={14} className="text-[#2563EB]" /> {user}
-              </div>
-              <div className="text-[10px]">
-                <span className={`font-bold uppercase tracking-wide px-1.5 py-0.5 rounded ${admin ? "bg-[#2563EB22] text-[#2563EB]" : "bg-[#6B748022] text-[#5A6472]"}`}>
-                  {admin ? "Admin" : "Staff"}
-                </span>
-              </div>
-            </div>
+            <TopProfile user={user} admin={admin} count={(notifications || []).length} onGo={go} />
           </div>
         </header>
         <OfflineBar onSyncNow={() => api.flushOfflineSales()} />
