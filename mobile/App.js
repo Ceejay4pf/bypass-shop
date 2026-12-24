@@ -5,13 +5,13 @@ import {
   BackHandler,
   Platform,
   Pressable,
-  SafeAreaView,
   StatusBar,
   StyleSheet,
   Switch,
   Text,
   View,
 } from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import * as LocalAuthentication from "expo-local-authentication";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -20,7 +20,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 const APP_URL = "https://bypass-shop.vercel.app";
 const LOCK_KEY = "bp_biometric_on"; // per-device opt-in flag
 
-export default function App() {
+export default function Root() {
+  return (
+    <SafeAreaProvider>
+      <App />
+    </SafeAreaProvider>
+  );
+}
+
+function App() {
   const webRef = useRef(null);
   const canGoBack = useRef(false);
 

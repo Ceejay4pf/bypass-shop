@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { decorateReceipt } from "./lib/receiptArt.js";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, Download, Printer, Loader2, MessageCircle, Check, AlertTriangle, Camera, FileText, Image as ImageIcon, FileType, FolderOpen, Trash2, X } from "lucide-react";
 import { askConfirm } from "./lib/dialogs.jsx";
@@ -189,8 +190,7 @@ async function buildOnce(html, filename, title, mode, onStage) {
     const breaks = pageBreaks(doc, height);
     const pages = breaks.length - 1;
 
-    const wm = doc.querySelector(".wm");
-    if (wm) {
+    for (const wm of doc.querySelectorAll(".wm, .deco")) {
       const proto = wm.cloneNode(true);
       wm.remove();
       for (let p = 0; p < pages; p++) {
@@ -669,7 +669,7 @@ export function openDocument(html, { title } = {}) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  const clean = stripAutoPrint(html);
+  const clean = decorateReceipt(stripAutoPrint(html));
   savePaper({ title: titleOf(clean, title), html: clean }); // so it can be found and sent again later
   const close = () => {
     try { root.unmount(); } catch { /* already gone */ }

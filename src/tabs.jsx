@@ -1,6 +1,7 @@
 /* ---------------------------------------------------------
    BYPASS SHOP — feature screens
 --------------------------------------------------------- */
+import { decorateReceipt } from "./lib/receiptArt.js";
 import React, { useMemo, useState, useEffect } from "react";
 import * as api from "./lib/api.js";
 import BuyerPin from "./BuyerPin.jsx";
@@ -13103,7 +13104,7 @@ export function QuotationTab({ items, user, initialCode = "", draft = null, onMa
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
-    saveSharedDoc(docToken, html);
+    saveSharedDoc(docToken, decorateReceipt(html));
     openDocument(html);
   };
 
@@ -13804,7 +13805,7 @@ ${customStamp.trim() ? `<div class="freestamp">${escapeHtml(customStamp.trim())}
 </div>
 <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body></html>`;
-    saveSharedDoc(docToken, html);
+    saveSharedDoc(docToken, decorateReceipt(html));
     openDocument(html);
   };
 

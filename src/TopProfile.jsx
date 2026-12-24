@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Bell, ShieldCheck, UserCheck, X } from "lucide-react";
 import { supabase } from "./lib/supabase.js";
+import { usePhoto } from "./lib/photos.js";
 
 /* Top-right profile: photo, name, a badge with the number of updates, and a panel
    with a one-tap KRA connection check. Change TEST_PIN to any valid KRA PIN. */
@@ -8,7 +9,7 @@ const TEST_PIN = "A020271461I";
 
 export default function TopProfile({ user, admin, count = 0, onGo }) {
   const [open, setOpen] = useState(false);
-  const [photoOk, setPhotoOk] = useState(true);
+  const photo = usePhoto(user);
   const [pin, setPin] = useState("");
   const [kra, setKra] = useState({ state: "idle", text: "Not checked yet" });
   const box = useRef(null);
@@ -35,8 +36,8 @@ export default function TopProfile({ user, admin, count = 0, onGo }) {
       <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 rounded-full pl-1 pr-1 sm:pr-3 py-1 hover:bg-[#EEF2F6]"
         aria-label="Open my profile and updates" aria-expanded={open}>
         <span className="relative">
-          {photoOk ? (
-            <img src="/profile.jpg" alt="" width={36} height={36} onError={() => setPhotoOk(false)}
+          {photo ? (
+            <img src={photo} alt="" width={36} height={36}
               className="h-9 w-9 rounded-full object-cover border border-[#DEE3E9]" />
           ) : (
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#2563EB] text-sm font-bold text-white">{initial}</span>

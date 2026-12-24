@@ -11,15 +11,19 @@
    details are ever written, and only by them. */
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Phone, MessageCircle, Pencil, X, ChevronLeft, ChevronRight, LayoutGrid, Contact as IdCard, Activity,
+  Phone, MessageCircle, Pencil, Camera, X, ChevronLeft, ChevronRight, LayoutGrid, Contact as IdCard, Activity,
   History, Users, Briefcase, GraduationCap, Sparkles, UserRound, Search, Clock,
 } from "lucide-react";
 import { supabase } from "./lib/supabase.js";
+import * as api from "./lib/api.js";
+import { usePhoto } from "./lib/photos.js";
 import { KINDS, dayKey } from "./lib/staffActivity.js";
 import { monthGrid, attendanceRate, rateLabel, weekBars, dayWindow, clockTime, initialsOf, hueOf } from "./lib/staffProfile.js";
+import { squarePhoto, saveMyPhoto } from "./lib/profileExtras.js";
+import MyUpdates from "./MyUpdates.jsx";
 import { useStaffData, PerformancePage, ChangesPage, CardTitle, Ring, kes } from "./StaffProfileCard.jsx";
 
-const FIELDS = { full_name: "Name", job_title: "Job title", about: "About", skills: "Skills", experience: "Work experience", education: "Education", phone: "Phone" };
+const FIELDS = { status: "My status (what you are doing now)", full_name: "Name", job_title: "Job title", about: "About", skills: "Skills", experience: "Work experience", education: "Education", phone: "Phone" };
 const PAGES = [
   ["overview", "Overview", LayoutGrid],
   ["details", "Details", IdCard],
@@ -37,14 +41,21 @@ export async function markPresent(userId) {
   await supabase.from("attendance").upsert({ user_id: userId }, { onConflict: "user_id,day", ignoreDuplicates: true });
 }
 
-export function Avatar({ name, size = 40, dot = null, ring = false }) {
+export function Avatar({ name, size = 40, dot = null, ring = false, photo: given = "" }) {
+  const stored = usePhoto(name);
+  const photo = given || stored;
   return (
     <span className="relative inline-block shrink-0" style={{ width: size, height: size }}>
+      {photo ? (
+        <img src={photo} alt={name} title={name}
+          className={`h-full w-full rounded-full object-cover ${ring ? "ring-4 ring-white/30" : ""}`} />
+      ) : (
       <span
         className={`flex h-full w-full items-center justify-center rounded-full font-extrabold text-white ${ring ? "ring-4 ring-white/30" : ""}`}
         style={{ background: `hsl(${hueOf(name)} 55% 42%)`, fontSize: size * 0.36 }}
         title={name}
       >{initialsOf(name)}</span>
+      )}
       {dot !== null && (
         <i className="absolute bottom-0 right-0 block rounded-full border-2 border-white"
           style={{ width: Math.max(10, size * 0.24), height: Math.max(10, size * 0.24), background: dot ? "#22C55E" : "#94A3B8" }} />
@@ -238,6 +249,27 @@ function Details({ person, data, mine, onEdit }) {
   );
 }
 
+function Directory() {
+  const [rows, setRows] = useState([]);
+  useEffect(() => { api.fetchStaffContacts().then(setRows).catch(() => setRows([])); }, []);
+  if (!rows.length) return null;
+  return (
+    <div className={card}>
+      <CardTitle icon={Phone}>Phone directory</CardTitle>
+      {rows.map((r) => (
+        <div key={r.id} className="flex items-center gap-2 border-t border-[#DEE3E9] py-2 first:border-0">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-bold text-[#1B2430]">{r.name}</div>
+            <div className="text-[11px] text-[#5A6472]">{r.role || r.dept} · {r.phone}</div>
+          </div>
+          <a href={`tel:${r.phone}`} aria-label={`Call ${r.name}`} className="rounded-lg border border-[#DEE3E9] p-2 text-[#2563EB]"><Phone size={14} /></a>
+          <a href={`https://wa.me/${r.wa}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${r.name}`} className="rounded-lg border border-[#DEE3E9] p-2 text-[#15926A]"><MessageCircle size={14} /></a>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function TeamPage({ people, inToday, me, onOpen, onMessage }) {
   const [q, setQ] = useState("");
   const list = people.filter((p) => !q.trim() || `${p.full_name} ${p.job_title || ""}`.toLowerCase().includes(q.trim().toLowerCase()));
@@ -256,9 +288,10 @@ function TeamPage({ people, inToday, me, onOpen, onMessage }) {
             const here = inToday.has(p.user_id);
             return (
               <div key={p.user_id} className="flex flex-col items-center rounded-2xl border border-[#DEE3E9] bg-[#FFFFFF] p-3 text-center">
-                <Avatar name={p.full_name} size={56} dot={here} />
+                <Avatar name={p.full_name} size={56} dot={here} photo={p.photo || ""} />
                 <div className="mt-2 w-full truncate text-sm font-extrabold text-[#1B2430]">{p.full_name}{isMe ? " (you)" : ""}</div>
                 <div className="w-full truncate text-[11px] text-[#5A6472]">{p.job_title || "Staff"}</div>
+                {p.status && <div className="w-full truncate text-[11px] italic text-[#2563EB]">{p.status}</div>}
                 <div className={`mt-1 text-[10px] font-bold ${here ? "text-[#15926A]" : "text-[#5A6472]"}`}>{here ? "In today" : "Not in today"}</div>
                 <div className="mt-2 flex w-full gap-1.5">
                   <button onClick={() => onOpen(p.user_id)} className="flex-1 rounded-lg bg-[#2563EB] py-1.5 text-xs font-bold text-white">{isMe ? "My profile" : "Profile"}</button>
@@ -271,6 +304,7 @@ function TeamPage({ people, inToday, me, onOpen, onMessage }) {
           })}
         </div>
       )}
+      <Directory />
     </div>
   );
 }
@@ -334,6 +368,7 @@ export default function ProfileTab({ userId, userName, onMessage }) {
   const here = inToday.has(id);
   const chips = String(person.skills || "").split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).slice(0, 5);
 
+  const [account, setAccount] = useState({ email: "", shops: [] });
   const openEdit = () => { setForm(saved || { full_name: userName }); setMsg(""); setEditing(true); };
   const save = async () => {
     setSaving(true);
@@ -343,8 +378,17 @@ export default function ProfileTab({ userId, userName, onMessage }) {
     const { error } = await supabase.from("staff_profiles").upsert(row);
     setSaving(false);
     if (error) { setMsg(error.message); return; }
-    setPeople((p) => [...p.filter((x) => x.user_id !== userId), row]);
+    setPeople((p) => [...p.filter((x) => x.user_id !== userId), { ...saved, ...row }]);
     setEditing(false);
+  };
+  const changePhoto = async (e) => {
+    const f = e.target.files?.[0]; e.target.value = "";
+    if (!f) return;
+    try {
+      const photo = await squarePhoto(f);
+      await saveMyPhoto(userId, photo);
+      setPeople((all) => (all.some((x) => x.user_id === userId) ? all.map((x) => (x.user_id === userId ? { ...x, photo } : x)) : [...all, { user_id: userId, full_name: userName, photo }]));
+    } catch (er) { setMsg(er.message || "Could not save the photo."); }
   };
   const open = (uid) => { setId(uid); setPage("overview"); window.scrollTo?.({ top: 0 }); };
 
@@ -361,17 +405,23 @@ export default function ProfileTab({ userId, userName, onMessage }) {
         <i className="pointer-events-none absolute -right-10 -top-12 h-44 w-44 rounded-full bg-white/10" />
         <i className="pointer-events-none absolute -bottom-16 right-16 h-40 w-40 rounded-full bg-white/10" />
         <div className="relative flex items-center gap-4 p-4">
-          <Avatar name={shownName} size={84} dot={here} ring />
+          <Avatar name={shownName} size={84} dot={here} ring photo={person.photo || ""} />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="truncate text-xl font-extrabold">{shownName}</h2>
               <span className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${here ? "bg-[#22C55E] text-white" : "bg-white/25 text-white"}`}>{here ? "In today" : "Not in today"}</span>
             </div>
             <div className="truncate text-xs text-blue-100">{person.job_title || "Job title not added"}</div>
+            {(person.status || mine) && (
+              <button type="button" onClick={mine ? openEdit : undefined} className="mt-1 block max-w-full truncate rounded-lg bg-white/15 px-2 py-1 text-left text-xs">
+                {person.status || "Set your status"}
+              </button>
+            )}
             <div className="mt-2 flex flex-wrap gap-1.5">
               {tel && <a href={tel} className={action}><Phone size={13} />Call</a>}
               {!mine && onMessage && <button onClick={() => onMessage(id)} className={action}><MessageCircle size={13} />Message</button>}
               {mine && <button onClick={openEdit} className={action}><Pencil size={13} />Edit</button>}
+              {mine && <label className={`${action} cursor-pointer`}><Camera size={13} />Photo<input type="file" accept="image/*" className="hidden" onChange={changePhoto} /></label>}
             </div>
           </div>
         </div>
@@ -381,6 +431,8 @@ export default function ProfileTab({ userId, userName, onMessage }) {
           </div>
         )}
       </div>
+
+      {mine && <MyUpdates userId={userId} />}
 
       <nav className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1" aria-label="Profile pages">
         {PAGES.map(([key, label, Icon]) => (
@@ -400,6 +452,18 @@ export default function ProfileTab({ userId, userName, onMessage }) {
         <div key={`${id}-${page}`} className="bp-fade-up">
           {page === "overview" && <Overview data={data} mine={mine} inToday={here} />}
           {page === "details" && <Details person={person} data={data} mine={mine} onEdit={openEdit} />}
+          {page === "details" && mine && (
+            <div className={`${card} mt-3`}>
+              <CardTitle icon={Briefcase}>Account and assigned shops</CardTitle>
+              <p className="break-all text-xs text-[#5A6472]">{account.email}</p>
+              {account.shops.map((s, i) => (
+                <div key={i} className="flex justify-between border-t border-[#DEE3E9] py-2 text-xs">
+                  <span className="font-bold text-[#1B2430]">{s.shops?.name || "Shop"}</span>
+                  <span className="capitalize text-[#5A6472]">{s.role}</span>
+                </div>
+              ))}
+            </div>
+          )}
           {page === "performance" && <PerformancePage data={data} />}
           {page === "changes" && <ChangesPage events={data.events} canSee={mine} />}
           {page === "team" && <TeamPage people={people} inToday={inToday} me={userId} onOpen={open} onMessage={onMessage} />}

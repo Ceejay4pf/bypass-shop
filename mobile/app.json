@@ -8,7 +8,9 @@
     "splash": {
       "backgroundColor": "#2563EB"
     },
-    "assetBundlePatterns": ["**/*"],
+    "assetBundlePatterns": [
+      "**/*"
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "co.bypassshop.app"
@@ -18,6 +20,9 @@
       "adaptiveIcon": {
         "backgroundColor": "#2563EB"
       }
-    }
+    },
+    "plugins": [
+      "expo-status-bar"
+    ]
   }
 }

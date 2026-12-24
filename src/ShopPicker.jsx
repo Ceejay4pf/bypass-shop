@@ -1,64 +1,101 @@
 import React, { useState } from "react";
-import { LogIn, ShieldCheck, Search, Store } from "lucide-react";
+import { LogIn, ShieldCheck, Search, Phone, MessageCircle, ArrowLeft } from "lucide-react";
 import { topLevelShops } from "./lib/shopRoute.js";
 import Advert from "./Advert.jsx";
 
-/* First the advert (once per visit), then every shop as a tidy card.
-   Typing narrows the list; the shop this phone used last is marked. */
+/* The landing page. Type 3 letters of a shop's name, or open the complete list.
+   The shop this phone used last is offered first. */
 const MAIN = "jaspare-main";
 const KEY = "bp-my-shop";
+/* Public page: owners and management only. Staff numbers live inside the signed-in app. */
+const MANAGEMENT = ["0729 695 400", "0724 450 852", "0718 223 756"];
 const SEEN = "bp-advert-seen";
 const plain = (t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, "");
 
 export default function ShopPicker({ shops = [], onStaff, onBrowse, onOwner = null }) {
   const [q, setQ] = useState("");
   const [intro, setIntro] = useState(() => { try { return !sessionStorage.getItem(SEEN); } catch { return true; } });
+  const [want, setWant] = useState(null); // null | "staff" | "parts" | "call"
   const [mine] = useState(() => { try { return localStorage.getItem(KEY); } catch { return null; } });
   const list = topLevelShops(shops).filter((s) => s.ready !== false)
-    .sort((a, b) => (b.slug === MAIN) - (a.slug === MAIN) || String(a.name).localeCompare(String(b.name)));
+    .sort((a, b) => (b.slug === MAIN) - (a.slug === MAIN));
   const term = plain(q);
-  const shown = term ? list.filter((s) => plain(s.name).includes(term)) : list;
-  const open = (s, go) => { try { localStorage.setItem(KEY, s.slug); } catch { /* private mode */ } go(s); };
-  const start = () => { try { sessionStorage.setItem(SEEN, "1"); } catch { /* private mode */ } setIntro(false); };
+  const shown = term ? list.filter((s) => plain(s.name).includes(term))
+    : [...list].sort((a, b) => (b.slug === mine) - (a.slug === mine));
+  const open = (s) => {
+    try { localStorage.setItem(KEY, s.slug); } catch { /* private mode */ }
+    (want === "staff" ? onStaff : onBrowse)(s);
+  };
+  const choice = "w-full text-left rounded-xl bg-[#101A2E] ring-1 ring-white/15 p-4 mb-2 flex items-center gap-3 text-white";
 
-  if (intro) return <Advert label="Find your shop" onContinue={start} />;
+  const start = () => { try { sessionStorage.setItem(SEEN, "1"); } catch { /* private mode */ } setIntro(false); };
+  if (intro) return <Advert label="Continue" onContinue={start} />;
 
   return (
-    <div className="min-h-screen bg-[#070B12] px-4 pb-10 pt-12">
-      <div className="mx-auto w-full max-w-md">
-        <h1 className="text-white text-2xl font-extrabold">Choose your shop</h1>
-        <p className="mt-1 mb-4 text-sm text-[#9FB3CC]">{list.length} shops. Tap yours to sign in.</p>
-        <div className="relative mb-4">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#6F8299]" />
-          <input aria-label="Shop name" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search shops"
-            className="w-full rounded-xl bg-[#101A2E] py-3 pl-9 pr-3 text-base text-white ring-1 ring-white/15" />
-        </div>
-        <div className="grid gap-3">
-          {shown.map((s) => (
-            <div key={s.slug} className="rounded-2xl bg-[#101A2E] p-4 ring-1 ring-white/15">
-              <div className="flex items-center gap-3">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#2563EB]/25 text-[#67E8F9]"><Store size={20} /></span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-bold text-white">{s.name}</div>
-                  <div className="text-xs text-[#9FB3CC]">{s.slug === MAIN ? "Main shop" : "Branch"}{s.slug === mine ? " · used last" : ""}</div>
-                </div>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <button onClick={() => open(s, onStaff)} className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#06B6D4] py-2.5 text-sm font-bold text-white">
-                  <LogIn size={15} /> Staff sign in
-                </button>
-                <button onClick={() => open(s, onBrowse)} className="rounded-xl bg-white/10 py-2.5 text-sm font-semibold text-[#DCEBFA] ring-1 ring-white/15">Parts list</button>
-              </div>
-            </div>
-          ))}
-        </div>
-        {!shown.length && <p className="py-6 text-center text-sm text-[#C7D6E8]">No shop by that name.</p>}
-        {onOwner && (
-          <div className="text-center"><button onClick={onOwner} className="mt-6 inline-flex items-center gap-1 text-xs text-[#6F8299]">
-            <ShieldCheck size={13} /> Owner&apos;s console
-          </button></div>
+    <div className="min-h-screen bg-[#070B12] flex items-start justify-center p-5 pt-12">
+      <main className="w-full max-w-sm bp-pop">
+        <h1 className="text-white text-3xl font-extrabold">Jaspare Auto</h1>
+        <p className="text-[#C7D6E8] text-sm mt-2 leading-relaxed">
+          Welcome. We are dealers in motor vehicle spare parts, serving customers from our main shop and branches.
+        </p>
+
+        {!want && (
+          <section className="mt-6">
+            <h2 className="text-white font-bold mb-3">How may I help you?</h2>
+            {[["staff", LogIn, "Sign in to the app", "For staff and management"],
+              ["parts", Search, "Find a spare part", "Browse a shop and send an order"],
+              ["call", Phone, "Speak to us", "Call or WhatsApp management"]].map(([k, Icon, title, sub]) => (
+              <button key={k} onClick={() => setWant(k)} className={choice}>
+                <Icon size={20} className="text-[#67E8F9] shrink-0" />
+                <span><span className="block font-bold text-sm">{title}</span><span className="block text-xs text-[#9FB3CC]">{sub}</span></span>
+              </button>
+            ))}
+          </section>
         )}
-      </div>
+
+        {want && (
+          <button onClick={() => { setWant(null); setQ(""); }} className="mt-5 mb-3 text-[#67E8F9] text-sm flex items-center gap-1">
+            <ArrowLeft size={15} /> Back
+          </button>
+        )}
+
+        {(want === "staff" || want === "parts") && (
+          <section>
+            <h2 className="text-white font-bold mb-3">Which shop would you like?</h2>
+            <input aria-label="Shop name" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search shops"
+              className="w-full rounded-xl bg-[#101A2E] ring-1 ring-white/15 text-white px-3 py-3 text-base mb-3" />
+            {shown.map((s) => (
+              <button key={s.slug} onClick={() => open(s)} className={choice}>
+                <span><span className="block font-bold text-sm">{s.name}</span>
+                  <span className="block text-xs text-[#9FB3CC]">{s.slug === MAIN ? "Main shop" : "Branch"}{s.slug === mine ? " (last used)" : ""}</span></span>
+              </button>
+            ))}
+            {!shown.length && <p className="text-[#C7D6E8] text-sm">No shop by that name.</p>}
+          </section>
+        )}
+
+        {want === "call" && (
+          <section>
+            <h2 className="text-white font-bold mb-3">Owners and management</h2>
+            {MANAGEMENT.map((n) => {
+              const d = n.replace(/\s/g, "");
+              return (
+                <div key={d} className={choice}>
+                  <span className="flex-1 font-bold">{n}</span>
+                  <a href={`tel:${d}`} aria-label={`Call ${n}`} className="p-2 text-[#67E8F9]"><Phone size={18} /></a>
+                  <a href={`https://wa.me/254${d.slice(1)}`} target="_blank" rel="noreferrer" aria-label={`WhatsApp ${n}`} className="p-2 text-[#86EFAC]"><MessageCircle size={18} /></a>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {onOwner && !want && (
+          <button onClick={onOwner} className="mt-4 text-[#6F8299] text-xs inline-flex items-center gap-1">
+            <ShieldCheck size={13} /> Owner&apos;s console
+          </button>
+        )}
+      </main>
     </div>
   );
 }

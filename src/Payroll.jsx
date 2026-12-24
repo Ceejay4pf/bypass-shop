@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import * as api from "./lib/api.js";
 import PayReport from "./PayReport.jsx";
 import PayEstimate from "./PayEstimate.jsx";
+import Workers from "./Workers.jsx";
 import { weekPay, mondayOf, addDays, todayNairobi } from "./lib/payroll.js";
 
 const ksh = (n) => `KSh ${Number(n || 0).toLocaleString("en-KE")}`;
@@ -61,6 +62,7 @@ export default function Payroll() {
           </div>
         );
       })}
+      <Workers />
       {pay && <PayReport />}
       {pay && <PayEstimate />}
       {pay && (

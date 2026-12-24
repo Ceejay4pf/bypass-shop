@@ -53,6 +53,8 @@ import PartPhotos from "./PartPhotos.jsx";
 import Inbox from "./Inbox.jsx";
 import LocationSwitcher from "./LocationSwitcher.jsx";
 import PushToggle from "./PushToggle.jsx";
+import { Avatar as ProfileAvatar } from "./ProfileTab.jsx";
+import { fetchMyPhoto } from "./lib/profileExtras.js";
 import ShopMark from "./ShopMark.jsx";
 
 // `admin: true` = admin-only screen. `cap: "<key>"` = needs that capability
@@ -450,6 +452,13 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
   /* Where a sign-in lands. Not always the dashboard: Quick Jet has no dashboard, so
      it opens on its parts list. See src/lib/shopModules.js. */
   const [tab, setTab] = useState(() => firstScreenFor(shop?.slug));
+  const [myPhoto, setMyPhoto] = useState("");
+  useEffect(() => {
+    const get = () => fetchMyPhoto(session.user.id).then(setMyPhoto).catch(() => {});
+    get();
+    window.addEventListener("profile-photo", get);
+    return () => window.removeEventListener("profile-photo", get);
+  }, [session.user.id]);
   const [history, setHistory] = useState([]); // screens visited, for the Back button
   const [toast, setToast] = useState(null);
   const [navOpen, setNavOpen] = useState(false);

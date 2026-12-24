@@ -1,8 +1,10 @@
 /* STAFF UPDATES — the "Updates" pill in Staff Feed: a status board where staff post a
    few words and/or a photo for everyone who shares a shop. Database: supabase/staff_updates.sql */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ImagePlus, Loader2, Send, Trash2, X, Users } from "lucide-react";
+import { ImagePlus, Loader2, Send, Trash2, X, Users, Eye } from "lucide-react";
 import * as su from "./lib/staffUpdates.js";
+import { usePhoto } from "./lib/photos.js";
+import { recordViews, myViews, viewsLabel } from "./lib/profileExtras.js";
 import { askConfirm } from "./lib/dialogs.jsx";
 
 const SETUP_HINT = "Could not load. Has supabase/staff_updates.sql been run?";
@@ -11,6 +13,7 @@ const errText = (e, fallback) => e?.message || fallback;
 /* ---------------- Little pieces ---------------- */
 
 export function Avatar({ name, size = 32, onClick, ring = false }) {
+  const photo = usePhoto(name);
   const h = su.hueFor(name);
   const style = {
     width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.38)),
@@ -19,9 +22,9 @@ export function Avatar({ name, size = 32, onClick, ring = false }) {
   };
   const cls = "rounded-full flex items-center justify-center text-white font-bold shrink-0 select-none";
   return onClick ? (
-    <button type="button" onClick={onClick} className={`${cls} active:scale-95`} style={style} title={name} aria-label={`Open ${name}'s profile`}>{su.initials(name)}</button>
+    <button type="button" onClick={onClick} className={`${cls} active:scale-95`} style={style} title={name} aria-label={`Open ${name}'s profile`}>{photo ? <img src={photo} alt="" className="w-full h-full rounded-full object-cover" /> : su.initials(name)}</button>
   ) : (
-    <div className={cls} style={style} title={name}>{su.initials(name)}</div>
+    <div className={cls} style={style} title={name}>{photo ? <img src={photo} alt="" className="w-full h-full rounded-full object-cover" /> : su.initials(name)}</div>
   );
 }
 
@@ -32,7 +35,7 @@ function Notice({ children, tone = "error" }) {
 
 /* ---------------- Updates ---------------- */
 
-function PostCard({ post, me, admin, onOpenProfile, onDelete, compact = false }) {
+function PostCard({ post, me, admin, onOpenProfile, onDelete, compact = false, views = null }) {
   const mine = post.user_id === me;
   return (
     <div className="bg-white border border-[#DEE3E9] rounded-xl p-3">
@@ -55,6 +58,9 @@ function PostCard({ post, me, admin, onOpenProfile, onDelete, compact = false })
           : <div className="mt-2 text-xs text-[#9AA3AF] bg-[#F3F5F8] rounded-lg py-6 text-center">Picture unavailable</div>
       )}
       {compact && <div className="text-[11px] text-[#5A6472] mt-2">{su.whenLabel(post.created_at)}</div>}
+      {mine && views !== null && (
+        <div className="mt-2 flex items-center gap-1 text-[11px] font-semibold text-[#5A6472]"><Eye size={12} />{viewsLabel(views)}</div>
+      )}
     </div>
   );
 }
@@ -67,9 +73,15 @@ export function UpdatesPane({ userId, user, admin }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const pick = useRef(null);
+  const [counts, setCounts] = useState({ total: 0, posts: {} });
 
   const load = useCallback(async () => {
-    try { setPosts(await su.fetchPosts()); setErr(""); }
+    try {
+      const list = await su.fetchPosts();
+      setPosts(list); setErr("");
+      recordViews(list.filter((p) => p.user_id !== userId).map((p) => p.id));   // being shown counts as seen
+      myViews().then(setCounts);
+    }
     catch (e) { setErr(errText(e, SETUP_HINT)); setPosts([]); }
   }, []);
 
@@ -135,7 +147,7 @@ export function UpdatesPane({ userId, user, admin }) {
       {err && <Notice>{err}</Notice>}
       {posts === null ? <div className="text-sm text-[#5A6472] text-center py-6">Loading updates…</div>
         : posts.length === 0 ? <div className="text-center text-[#5A6472] py-8"><Users size={28} className="mx-auto text-[#2563EB] mb-2" /><div className="font-semibold text-[#1B2430]">No updates yet</div><div className="text-xs mt-1">Be the first to share how today is going.</div></div>
-          : posts.map((p) => <PostCard key={p.id} post={p} me={userId} admin={admin} onDelete={remove} />)}
+          : posts.map((p) => <PostCard key={p.id} post={p} me={userId} admin={admin} onDelete={remove} views={counts.posts[String(p.id)] || 0} />)}
     </div>
   );
 }
