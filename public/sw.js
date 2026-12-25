@@ -1,7 +1,7 @@
 /* Bypass Shop — minimal service worker.
    Caches the app shell so it opens fast and survives a flaky connection.
    Live inventory data still comes from Supabase over the network. */
-const CACHE = "bypass-shop-v92";
+const CACHE = "bypass-shop-v94";
 const SHELL = [
   "/", "/index.html", "/manifest.webmanifest",
   "/icon.svg", "/icon-192.png", "/icon-512.png",
@@ -78,6 +78,7 @@ self.addEventListener("push", (e) => {
       badge: "/icon-192.png",
       tag: d.tag || undefined,
       renotify: Boolean(d.tag),
+      requireInteraction: d.tag === "sign_in",
       data: { url: d.url || "/" },
     })
   );

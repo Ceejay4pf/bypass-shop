@@ -95,6 +95,19 @@ body {
   .bp-slide { transition: none; }
 }
 
+/* THE OPENING PAGE: things rise in one after another, and the photograph drifts slowly. */
+@keyframes bp-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.bp-rise { opacity: 0; animation: bp-rise 700ms ease-out forwards; }
+@keyframes bp-pan { from { transform: scale(1); } to { transform: scale(1.07); } }
+.bp-pan .bp-slide { animation: bp-pan 14s ease-in-out infinite alternate; }
+@keyframes bp-glow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.25); } }
+.bp-glow { animation: bp-glow 3.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .bp-rise { animation: none; opacity: 1; }
+  .bp-pan .bp-slide { animation: none; }
+  .bp-glow { animation: none; }
+}
+
 /* =========================================================
    DARK MODE
    ---------------------------------------------------------

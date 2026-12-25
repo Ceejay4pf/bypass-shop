@@ -39,6 +39,7 @@ import {
   autoFillBatch, sortBatchesForPicker, priceGaps, suggestPrice, findQuotes, receiptsByQuote,
 } from "./lib/receiptDraft.js";
 import * as rpt from "./lib/reports.js";
+import SalesCandles from "./SalesCandles.jsx";
 import { estimatedProfit, PROFIT_VAT_MULTIPLE } from "./lib/finance.js";
 import { CAPABILITIES } from "./lib/roles.js";
 import { rolesFor, defaultRolePassword, rolePasswordHint } from "./lib/roleAccounts.js";
@@ -10298,6 +10299,8 @@ export function ReportsTab({
           figure the financial statements use.
         </p>
       )}
+
+      <SalesCandles sales={applyFilters(source.filter((s) => !s.returnedAt))} />
 
       {/* Which days carried the period. A flat total hides that Tuesday was
           dead and Saturday was everything. */}

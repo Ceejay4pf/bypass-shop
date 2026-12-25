@@ -4,6 +4,7 @@ import PublicPage from "./PublicPage.jsx";
 import Shopfront from "./shopfront.jsx";
 import FrontDoor from "./FrontDoor.jsx";
 import ShopPicker from "./ShopPicker.jsx";
+import Boss, { BOSS_KEY } from "./Boss.jsx";
 import GroupHub from "./GroupHub.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
 import { DialogHost } from "./lib/dialogs.jsx";
@@ -364,6 +365,13 @@ function ShopButtons({ shops, onPick }) {
   );
 }
 
+/* /boss is the owner's page. His installed app opens "/", so his phone is sent there too. */
+const isBoss = () => {
+  if (location.pathname === "/boss") return true;
+  try { return location.pathname === "/" && !location.search && localStorage.getItem(BOSS_KEY) === "1"; }
+  catch { return false; }
+};
+
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <ErrorBoundary>
@@ -371,6 +379,8 @@ ReactDOM.createRoot(document.getElementById("root")).render(
         <PublicPage token={new URLSearchParams(location.search).get("r")}
           shop={new URLSearchParams(location.search).get("ask")}
           refNo={new URLSearchParams(location.search).get("ref")} />
+      ) : isBoss() ? (
+        <Boss />
       ) : (
         <Root />
       )}

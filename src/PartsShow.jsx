@@ -55,7 +55,7 @@ export function SlidePictures({ slides, at, reached, decorative = false, classNa
             alt={decorative ? "" : slideAlt(s)}
             aria-hidden={decorative ? "true" : undefined}
             className="bp-slide absolute inset-0 w-full h-full object-cover"
-            style={{ opacity: i === at ? 1 : 0 }}
+            style={{ opacity: i === at ? 1 : 0, objectPosition: s.focus || undefined }}
           />
         ) : null
       )}

@@ -147,7 +147,36 @@ const OPENERS_BY_SLUG = {
   "quickjet-autospares": QUICKJET_OPENERS,
 };
 
+/* ---- THE SHOPS' OWN PHOTOGRAPHS ----
+   Taken at the shops, so they go FIRST on that shop's opening page and sign-in board,
+   ahead of the free-to-use car photographs (which stay behind them for every shop).
+   `own: true` marks them: the page shows them as a "Inside the shop" strip, and their
+   description says "at the shop" rather than "a part of the kind this shop sells".
+   `focus` is where the picture is anchored when a tall phone screen crops its sides.
+   Words are only what the photograph itself shows: no claims the owner did not make. */
+export const SHOP_PHOTOS = {
+  "jaspare-auto": [
+    { image: "/shops/motormate-sign.jpg", thumb: "/shops/motormate-sign-t.jpg", part: "Our sign", car: "", sub: "Motormate Autospares", focus: "74% 40%", own: true },
+    { image: "/shops/motormate-front.jpg", thumb: "/shops/motormate-front-t.jpg", part: "The shopfront", car: "", sub: "Grilles, bumpers and bonnets inside", focus: "88% 50%", own: true },
+    { image: "/shops/motormate-wall.jpg", thumb: "/shops/motormate-wall-t.jpg", part: "Grilles, bumpers & bonnets", car: "", sub: "On the wall and the floor", focus: "50% 50%", own: true },
+    { image: "/shops/motormate-banner.jpg", thumb: "/shops/motormate-banner-t.jpg", part: "Headlights", car: "", sub: "On the shop window", focus: "50% 50%", own: true },
+  ],
+  "jeyden-autospares": [
+    { image: "/shops/jeyden-front.jpg", thumb: "/shops/jeyden-front-t.jpg", part: "Our shopfront", car: "", sub: "Doors, lights and bumpers", focus: "50% 50%", own: true },
+  ],
+};
+
+export function ownPhotosFor(slug) {
+  return SHOP_PHOTOS[String(slug || "").toLowerCase()] || [];
+}
+
 export function slidesFor(slug) {
+  const own = ownPhotosFor(slug);
+  const list = stockSlidesFor(slug);
+  return own.length ? [...own, ...list] : list;
+}
+
+function stockSlidesFor(slug) {
   const first = OPENERS_BY_SLUG[String(slug || "").toLowerCase()];
   if (!first) return SLIDES;
   const picked = first
@@ -211,5 +240,6 @@ export function slideLabel(slide) {
    wording in one place. */
 export function slideAlt(slide) {
   const label = slideLabel(slide);
+  if (slide.own) return label ? `${label}, at the shop` : "";
   return label ? `${label}, a part of the kind this shop sells` : "";
 }
