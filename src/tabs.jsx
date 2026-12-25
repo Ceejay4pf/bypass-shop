@@ -4,6 +4,7 @@
 import { decorateReceipt } from "./lib/receiptArt.js";
 import React, { useMemo, useState, useEffect } from "react";
 import * as api from "./lib/api.js";
+import DashboardInsights from "./DashboardInsights.jsx";
 import BuyerPin from "./BuyerPin.jsx";
 import { parseMpesaText } from "./lib/mpesaText.js";
 import { docQrs, newDocToken, saveSharedDoc } from "./lib/receiptQr.js";
@@ -285,6 +286,7 @@ export function DashboardTab({ items, notifications, categories, user, onNav, on
   return (
     <div className="bp-fade-up">
       <SectionTitle eyebrow={`Welcome, ${user}`} title="Dashboard" />
+      <DashboardInsights items={items} notifications={notifications} lowCount={lowStock.length} outCount={outOfStock} onNav={onNav} />
 
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-4">
         {/* These two count different things and used to be labelled as though

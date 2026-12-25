@@ -62,17 +62,17 @@ import ShopMark from "./ShopMark.jsx";
 const NAV = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "quick", label: "Quick Transaction", icon: Zap, cap: "quick" },
-  { id: "search", label: "Search Inventory", icon: Search },
-  { id: "inventory", label: "Inventory", icon: Boxes },
-  { id: "lowstock", label: "Low Stock", icon: AlertTriangle },
-  { id: "ledger", label: "Inventory Ledger", icon: History },
-  { id: "add", label: "Add New Item", icon: Plus, cap: "additem" },
-  { id: "bulk", label: "Add a List of Parts", icon: ListPlus, cap: "additem" },
-  { id: "edit", label: "Edit Parts", icon: Pencil, cap: "edit" },
+  { id: "search", label: "Search Inventory", icon: Search, hub: "inventory" },
+  { id: "inventory", label: "Inventory", icon: Boxes, hubHome: true },
+  { id: "lowstock", label: "Low Stock", icon: AlertTriangle, hub: "inventory" },
+  { id: "ledger", label: "Inventory Ledger", icon: History, hub: "inventory" },
+  { id: "add", label: "Add New Item", icon: Plus, hub: "inventory", cap: "additem" },
+  { id: "bulk", label: "Add a List of Parts", icon: ListPlus, hub: "inventory", cap: "additem" },
+  { id: "edit", label: "Edit Parts", icon: Pencil, hub: "inventory", cap: "edit" },
   /* Under Edit Parts because it needs the same permission and does the same job,
      a shelf at a time instead of a part at a time. */
-  { id: "prices", label: "Prices", icon: DollarSign, cap: "edit" },
-  { id: "stock", label: "Add New Stock", icon: PackagePlus },
+  { id: "prices", label: "Prices", icon: DollarSign, hub: "inventory", cap: "edit" },
+  { id: "stock", label: "Add New Stock", icon: PackagePlus, hub: "inventory" },
   /* "Sales", not "Sell Item": the screen both records a sale and shows every
      sale ever recorded, and a menu entry that names only half of that is a menu
      entry nobody taps when they want the other half. */
@@ -87,14 +87,14 @@ const NAV = [
   /* Every receipt, quotation and report opened on this phone, to open and send again. */
   { id: "papers", label: "Saved Papers", icon: FolderOpen },
   { id: "inbox", label: "Customer Enquiries", icon: Wallet },
-  { id: "photos", label: "Part Photos", icon: Wallet },
+  { id: "photos", label: "Part Photos", icon: Wallet, hub: "inventory" },
   { id: "payroll", label: "Clock In & Payroll", icon: Wallet },
   { id: "maindesk", label: "All Shops: Stock & Debts", icon: Wallet, mainOnly: true },
   { id: "credit", label: "Credit Accounts", icon: Wallet },
   { id: "transfers", label: "Branch Transfers", icon: ArrowRightLeft },
   { id: "feed", label: "Staff Feed", icon: MessageCircle },
   { id: "notify", label: "Notifications", icon: Bell, admin: true },
-  { id: "print", label: "Print Stock", icon: Printer },
+  { id: "print", label: "Print Stock", icon: Printer, hub: "inventory" },
   { id: "reports", label: "Reports", icon: FileBarChart },
   { id: "finance", label: "Financial Statements", icon: Scale, admin: true },
   /* Only the oversight shops (Jaspare Auto main and Motomate). Hidden everywhere else
@@ -1023,8 +1023,20 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
      `handoff`), because there is one person tapping. Two panes on the same screen
      would therefore fight over it, which is why src/lib/split.js refuses to put
      the same screen in both. */
+  const hubIds = new Set(NAV.filter((n) => n.hub === "inventory").map((n) => n.id));
+  const hubTabs = navItems.filter((n) => n.hub === "inventory" || n.id === "inventory");
   const screenFor = (id) => (
     <>
+      {(id === "inventory" || hubIds.has(id)) && hubTabs.length > 1 && (
+        <div className="flex gap-1.5 overflow-x-auto pb-2 mb-3">
+          {hubTabs.map((n) => (
+            <button key={n.id} onClick={() => go(n.id)}
+              className={`whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-bold ${id === n.id ? "bg-[#2563EB] text-white" : "bg-white border border-[#DEE3E9] text-[#5A6472]"}`}>
+              {n.id === "inventory" ? "Stock list" : n.label}
+            </button>
+          ))}
+        </div>
+      )}
       {id === "dashboard" && (
         <DashboardTab
           items={items}
@@ -1291,9 +1303,9 @@ function BypassShop({ session, shop, onLeave, onChooseShop, group = null, onOpen
           </div>
         </div>
         <nav className="flex-1 overflow-y-auto p-2">
-          {navItems.map((n) => {
+          {navItems.filter((n) => !n.hub).map((n) => {
             const Icon = n.icon;
-            const active = tab === n.id;
+            const active = tab === n.id || (n.id === "inventory" && hubIds.has(tab));
             return (
               <button
                 key={n.id}
